@@ -1,13 +1,10 @@
+
 """Transform Bronze prior procedure records into Silver."""
 
-import json
 import logging
 import sys
-import uuid
-from datetime import UTC, datetime
-from pathlib import Path
 
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame
 
 from amr_pipeline.config import (
     BRONZE_DIR,
@@ -17,6 +14,10 @@ from amr_pipeline.config import (
     SILVER_RUNS_DIR,
 )
 from amr_pipeline.logging_config import configure_logging
+from amr_pipeline.runners.silver.common import (
+    SilverTransformationConfig,
+    run_silver_transformation,
+)
 from amr_pipeline.spark import create_spark_session
 from amr_pipeline.transformations.silver.prior_procedure import (
     REQUIRED_COLUMNS,
@@ -26,7 +27,7 @@ from amr_pipeline.transformations.silver.prior_procedure import (
 logger = logging.getLogger(__name__)
 
 SOURCE_PATH = BRONZE_DIR / "parquet" / "microbiology_cultures_priorprocedures"
-OUTPUT_PATH = SILVER_DIR / "prior_procedure"
+SILVER_PATH = SILVER_DIR / "prior_procedure"
 QUARANTINE_PATH = SILVER_QUARANTINE_DIR / "prior_procedure"
 STAGING_ROOT = SILVER_DIR / "_staging"
 
@@ -37,162 +38,16 @@ REQUIRED_SOURCE_COLUMNS = REQUIRED_COLUMNS | {
 }
 
 
-def write_json_report(path: Path, report: dict[str, object]) -> None:
-    """Write a JSON report without overwriting an existing report."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    with path.open("x", encoding="utf-8") as output:
-        json.dump(report, output, indent=2)
-        output.write("\n")
-
-
-def run_transformation(spark: SparkSession) -> dict[str, object]:
-    """Transform, validate, stage, and publish prior procedures."""
-    run_id = str(uuid.uuid4())
-    started_at = datetime.now(UTC)
-
-    staging_path = STAGING_ROOT / run_id
-    staged_silver_path = staging_path / "prior_procedure"
-    staged_quarantine_path = staging_path / "quarantine"
-
-    if not SOURCE_PATH.is_dir():
-        raise FileNotFoundError(f"Bronze input not found: {SOURCE_PATH}")
-
-    for output_path in (OUTPUT_PATH, QUARANTINE_PATH):
-        if output_path.exists():
-            raise FileExistsError(
-                f"Output already exists: {output_path}. "
-                "Inspect it before rerunning; this runner never overwrites."
-            )
-
-    if staging_path.exists():
-        raise FileExistsError(f"Run staging directory already exists: {staging_path}")
-
-    logger.info(
-        "Reading Bronze prior procedures from %s",
-        SOURCE_PATH,
-    )
-    source = spark.read.parquet(str(SOURCE_PATH))
-
+def transform(source: DataFrame):
+    """Validate the Bronze schema, then transform prior procedures."""
     missing_columns = REQUIRED_SOURCE_COLUMNS - set(source.columns)
+
     if missing_columns:
         raise ValueError(
             f"Missing required Bronze source columns: {sorted(missing_columns)}"
         )
 
-    silver, quarantine, metrics = transform_prior_procedures(source)
-
-    input_rows = metrics["input_rows"]
-    output_rows = metrics["output_rows"]
-    quarantined_rows = metrics["quarantined_rows"]
-
-    if input_rows != output_rows + quarantined_rows:
-        raise RuntimeError(
-            "Row reconciliation failed: "
-            f"input={input_rows}, output={output_rows}, "
-            f"quarantined={quarantined_rows}"
-        )
-
-    staging_path.mkdir(parents=True, exist_ok=False)
-
-    logger.info(
-        "Writing staged prior procedures to %s",
-        staged_silver_path,
-    )
-    silver.write.mode("errorifexists").parquet(str(staged_silver_path))
-
-    logger.info(
-        "Writing staged quarantine records to %s",
-        staged_quarantine_path,
-    )
-    quarantine.write.mode("errorifexists").parquet(str(staged_quarantine_path))
-
-    silver_written = spark.read.parquet(str(staged_silver_path)).count()
-    quarantine_written = spark.read.parquet(str(staged_quarantine_path)).count()
-
-    if silver_written != output_rows:
-        raise RuntimeError(
-            f"Staged Silver write mismatch: expected {output_rows}, "
-            f"found {silver_written}"
-        )
-
-    if quarantine_written != quarantined_rows:
-        raise RuntimeError(
-            "Staged quarantine write mismatch: "
-            f"expected {quarantined_rows}, found {quarantine_written}"
-        )
-
-    if input_rows != silver_written + quarantine_written:
-        raise RuntimeError("Staged row reconciliation failed.")
-
-    for output_path in (OUTPUT_PATH, QUARANTINE_PATH):
-        if output_path.exists():
-            raise FileExistsError(
-                f"Output appeared during this run: {output_path}. "
-                f"Validated staging data remains at {staging_path}"
-            )
-
-    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    QUARANTINE_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-    published_paths: list[Path] = []
-
-    try:
-        staged_silver_path.rename(OUTPUT_PATH)
-        published_paths.append(OUTPUT_PATH)
-
-        staged_quarantine_path.rename(QUARANTINE_PATH)
-        published_paths.append(QUARANTINE_PATH)
-    except Exception:
-        logger.exception(
-            "Publishing failed. Inspect published and staging paths "
-            "before recovery. Published=%s, staging=%s",
-            published_paths,
-            staging_path,
-        )
-        raise
-
-    completed_at = datetime.now(UTC)
-    report_path = SILVER_RUNS_DIR / f"{run_id}.json"
-
-    report: dict[str, object] = {
-        "run_id": run_id,
-        "transformation": "silver_prior_procedure",
-        "status": "success",
-        "started_at_utc": started_at.isoformat(),
-        "completed_at_utc": completed_at.isoformat(),
-        "source_path": str(SOURCE_PATH.relative_to(PROJECT_ROOT)),
-        "silver_path": str(OUTPUT_PATH.relative_to(PROJECT_ROOT)),
-        "quarantine_path": str(QUARANTINE_PATH.relative_to(PROJECT_ROOT)),
-        "staging_path": str(staging_path.relative_to(PROJECT_ROOT)),
-        "report_path": str(report_path.relative_to(PROJECT_ROOT)),
-        "metrics": metrics,
-        "persisted_silver_rows": silver_written,
-        "persisted_quarantined_rows": quarantine_written,
-        "reconciliation_passed": True,
-    }
-
-    try:
-        write_json_report(report_path, report)
-    except Exception:
-        logger.exception(
-            "Data was published, but the run report could not be written. "
-            "Published Silver=%s, quarantine=%s, report=%s",
-            OUTPUT_PATH,
-            QUARANTINE_PATH,
-            report_path,
-        )
-        raise
-
-    logger.info(
-        "Prior procedure transformation complete: input=%d silver=%d quarantined=%d",
-        input_rows,
-        silver_written,
-        quarantine_written,
-    )
-    logger.info("Run report written to %s", report_path)
-
-    return report
+    return transform_prior_procedures(source)
 
 
 def main() -> int:
@@ -201,14 +56,39 @@ def main() -> int:
     spark = create_spark_session("AMR-Prior-Procedure-Transformation")
 
     try:
-        run_transformation(spark)
+        config = SilverTransformationConfig(
+            transformation="silver_prior_procedure",
+            source_path=SOURCE_PATH,
+            silver_path=SILVER_PATH,
+            quarantine_path=QUARANTINE_PATH,
+            staging_root=STAGING_ROOT,
+            runs_root=SILVER_RUNS_DIR,
+            project_root=PROJECT_ROOT,
+            transform=transform,
+        )
+
+        result = run_silver_transformation(spark, config)
+
+        logger.info(
+            "Prior procedure transformation finished: status=%s, run_id=%s",
+            result.status,
+            result.run_id,
+        )
+
+        if result.status != "success":
+            logger.error("Transformation failed: %s", result.error)
+            return 1
+
+        logger.info("Metrics: %s", result.metrics)
+        logger.info("Run report: %s", result.report_path)
+        return 0
+
     except Exception:
         logger.exception("Silver prior procedure transformation failed")
         return 1
+
     finally:
         spark.stop()
-
-    return 0
 
 
 if __name__ == "__main__":

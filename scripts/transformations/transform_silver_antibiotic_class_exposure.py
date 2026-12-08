@@ -1,156 +1,86 @@
-import json
-import logging
-import shutil
-import uuid
-from datetime import UTC, datetime
-from pathlib import Path
 
+"""Run the Silver antibiotic class exposure transformation."""
+
+import logging
+import sys
+
+from amr_pipeline.config import (
+    BRONZE_DIR,
+    PROJECT_ROOT,
+    SILVER_DIR,
+    SILVER_QUARANTINE_DIR,
+    SILVER_RUNS_DIR,
+)
+from amr_pipeline.logging_config import configure_logging
+from amr_pipeline.runners.silver.common import (
+    SilverTransformationConfig,
+    run_silver_transformation,
+)
 from amr_pipeline.spark import create_spark_session
 from amr_pipeline.transformations.silver.antibiotic_class_exposure import (
     transform_antibiotic_class_exposure,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-SOURCE_PATH = (
-    PROJECT_ROOT / "data/bronze/parquet/microbiology_cultures_antibiotic_class_exposure"
-)
-
-SILVER_PATH = PROJECT_ROOT / "data/silver/antibiotic_class_exposure"
-QUARANTINE_PATH = PROJECT_ROOT / "data/silver/quarantine/antibiotic_class_exposure"
-STAGING_ROOT = PROJECT_ROOT / "data/silver/_staging"
-RUNS_PATH = PROJECT_ROOT / "data/silver/runs"
-
 logger = logging.getLogger(__name__)
 
-
-def write_json_atomic(path: Path, payload: dict) -> None:
-    """Write a JSON report through a temporary file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    temporary_path = path.with_suffix(".tmp")
-
-    with temporary_path.open("w", encoding="utf-8") as file:
-        json.dump(payload, file, indent=2, default=str)
-        file.write("\n")
-
-    temporary_path.replace(path)
+SOURCE_PATH = (
+    BRONZE_DIR
+    / "parquet"
+    / "microbiology_cultures_antibiotic_class_exposure"
+)
+SILVER_PATH = SILVER_DIR / "antibiotic_class_exposure"
+QUARANTINE_PATH = (
+    SILVER_QUARANTINE_DIR / "antibiotic_class_exposure"
+)
+STAGING_ROOT = SILVER_DIR / "_staging"
 
 
-def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
-
-    if not SOURCE_PATH.exists():
-        raise FileNotFoundError(f"Bronze dataset not found: {SOURCE_PATH}")
-
-    # Prevent accidental replacement of an existing published dataset.
-    if SILVER_PATH.exists() or QUARANTINE_PATH.exists():
-        raise FileExistsError(
-            "Silver or quarantine output already exists. "
-            "Inspect the existing outputs before rerunning."
-        )
-
-    run_id = str(uuid.uuid4())
-    started_at = datetime.now(UTC)
-
-    staging_run = STAGING_ROOT / run_id
-    staged_silver = staging_run / "antibiotic_class_exposure"
-    staged_quarantine = staging_run / "quarantine"
-
-    published_silver = False
-    published_quarantine = False
-
+def main() -> int:
+    """Run the Silver antibiotic class exposure transformation."""
+    configure_logging()
     spark = create_spark_session("AMR-Silver-Antibiotic-Class-Exposure")
 
+    config = SilverTransformationConfig(
+        transformation="silver_antibiotic_class_exposure",
+        source_path=SOURCE_PATH,
+        silver_path=SILVER_PATH,
+        quarantine_path=QUARANTINE_PATH,
+        staging_root=STAGING_ROOT,
+        runs_root=SILVER_RUNS_DIR,
+        project_root=PROJECT_ROOT,
+        transform=transform_antibiotic_class_exposure,
+    )
+
     try:
-        logger.info("Starting Silver transformation; run_id=%s", run_id)
-        logger.info("Reading Bronze dataset from %s", SOURCE_PATH)
+        result = run_silver_transformation(spark, config)
 
-        source = spark.read.parquet(str(SOURCE_PATH))
-
-        silver, quarantine, metrics = transform_antibiotic_class_exposure(source)
-
-        staging_run.mkdir(parents=True, exist_ok=False)
-
-        silver.write.mode("errorifexists").parquet(str(staged_silver))
-        quarantine.write.mode("errorifexists").parquet(str(staged_quarantine))
-
-        # Validate persisted output rather than relying only on in-memory
-        # counts.
-        persisted_silver_count = spark.read.parquet(str(staged_silver)).count()
-
-        persisted_quarantine_count = spark.read.parquet(str(staged_quarantine)).count()
-
-        reconciliation_passed = (
-            metrics["input_rows"] == persisted_silver_count + persisted_quarantine_count
-            and persisted_silver_count == metrics["output_rows"]
-            and persisted_quarantine_count == metrics["quarantined_rows"]
+        logger.info(
+            "Antibiotic class exposure run completed with "
+            "status=%s; run_id=%s",
+            result.status,
+            result.run_id,
         )
 
-        if not reconciliation_passed:
-            raise RuntimeError(
-                "Row-count reconciliation failed. "
-                f"Metrics={metrics}, "
-                f"persisted_silver={persisted_silver_count}, "
-                f"persisted_quarantine={persisted_quarantine_count}"
+        if result.status != "success":
+            logger.error(
+                "Antibiotic class exposure run failed: %s",
+                result.error,
             )
+            return 1
 
-        # Recheck immediately before publishing.
-        if SILVER_PATH.exists() or QUARANTINE_PATH.exists():
-            raise FileExistsError("An output destination appeared before publication.")
-
-        SILVER_PATH.parent.mkdir(parents=True, exist_ok=True)
-        QUARANTINE_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-        # These renames are separate operations, not one atomic transaction.
-        staged_silver.rename(SILVER_PATH)
-        published_silver = True
-
-        staged_quarantine.rename(QUARANTINE_PATH)
-        published_quarantine = True
-
-        completed_at = datetime.now(UTC)
-
-        report = {
-            "run_id": run_id,
-            "transformation": "silver_antibiotic_class_exposure",
-            "status": "success",
-            "started_at": started_at.isoformat(),
-            "completed_at": completed_at.isoformat(),
-            "source_path": str(SOURCE_PATH),
-            "silver_path": str(SILVER_PATH),
-            "quarantine_path": str(QUARANTINE_PATH),
-            "persisted_silver_rows": persisted_silver_count,
-            "persisted_quarantine_rows": persisted_quarantine_count,
-            "reconciliation_passed": reconciliation_passed,
-            "metrics": metrics,
-        }
-
-        write_json_atomic(RUNS_PATH / f"{run_id}.json", report)
-
-        logger.info("Silver transformation completed successfully.")
-        logger.info("Run ID: %s", run_id)
-        logger.info("Metrics: %s", json.dumps(metrics, default=str))
+        logger.info("Metrics: %s", result.metrics)
+        logger.info("Run report: %s", result.report_path)
+        return 0
 
     except Exception:
         logger.exception(
-            "Silver transformation failed; run_id=%s",
-            run_id,
+            "Silver antibiotic class exposure transformation failed"
         )
-
-        # Remove only unpublished staging data. If one destination was
-        # published before a later step failed, preserve it for inspection.
-        if not published_silver and not published_quarantine:
-            shutil.rmtree(staging_run, ignore_errors=True)
-
-        raise
+        return 1
 
     finally:
         spark.stop()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
