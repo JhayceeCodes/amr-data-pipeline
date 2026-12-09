@@ -1,9 +1,23 @@
+
 """Silver transformation for antibiotic subtype exposure records."""
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-TIMESTAMP_FORMAT = "yyyy-MM-dd HH:mm:ssXXX"
+from amr_pipeline.transformations.common.casting import (
+    try_cast_bigint,
+    try_cast_int,
+    try_parse_timestamp,
+)
+from amr_pipeline.transformations.common.metrics import build_row_metrics
+from amr_pipeline.transformations.common.normalization import (
+    normalize_null_placeholders,
+)
+from amr_pipeline.transformations.common.quarantine import (
+    build_rejection_reasons,
+    select_quarantine_rows,
+)
+
 
 SOURCE_TO_SILVER = {
     "anon_id": "anon_id",
@@ -19,72 +33,63 @@ SOURCE_TO_SILVER = {
 
 REQUIRED_COLUMNS = set(SOURCE_TO_SILVER)
 
+DERIVED_COLUMNS = {
+    "pat_enc_csn_id_coded": "_encounter_id",
+    "order_proc_id_coded": "_culture_order_id",
+    "order_time_jittered_utc": "_culture_time",
+    "medication_time_to_cultureTime": (
+        "_days_since_prior_medication"
+    ),
+}
+
 
 def transform_antibiotic_subtype_exposure(
     source: DataFrame,
-) -> tuple[DataFrame, DataFrame, dict[str, int]]:
-    """Transform Bronze antibiotic subtype exposures into Silver and quarantine."""
+) -> tuple[DataFrame, DataFrame, dict]:
+    """Transform Bronze antibiotic subtype exposures into Silver.
 
+    Exact "Null" placeholders become SQL NULL. Required identifiers and
+    culture timestamps are validated. Missing and malformed intervals are
+    retained as NULL and reported through data-quality metrics.
+
+    Returns:
+        A tuple containing the Silver DataFrame, quarantine DataFrame,
+        and transformation metrics.
+    """
     missing_columns = REQUIRED_COLUMNS - set(source.columns)
 
     if missing_columns:
         raise ValueError(
-            "Bronze antibiotic subtype exposure is missing required columns: "
-            f"{sorted(missing_columns)}"
+            "Bronze antibiotic subtype exposure is missing required "
+            f"columns: {sorted(missing_columns)}"
         )
 
-    source_columns = source.columns
+    source_columns = list(source.columns)
 
-    # Count exact placeholders in one aggregation before normalization.
-    placeholder_expressions = [
-        F.sum(F.when(F.col(column) == "Null", 1).otherwise(0)).alias(column)
-        for column in source_columns
-    ]
+    # Normalize placeholders while preserving original source values.
+    normalized, placeholder_counts = normalize_null_placeholders(
+        source,
+        preserve_raw=True,
+    )
 
-    placeholder_row = source.agg(*placeholder_expressions).first()
-
-    placeholder_metrics = {
-        column: int(placeholder_row[column] or 0)
-        for column in source_columns
-        if (placeholder_row[column] or 0) > 0
-    }
-
-    # Preserve source values for quarantine before normalizing them.
-    cleaned = source
-
-    for column in source_columns:
-        cleaned = cleaned.withColumn(
-            f"_raw_{column}",
-            F.col(column),
-        )
-
-    # Normalize exact "Null" placeholders to SQL NULL.
-    for column in source_columns:
-        cleaned = cleaned.withColumn(
-            column,
-            F.when(F.col(column) == "Null", F.lit(None)).otherwise(F.col(column)),
-        )
-
-    # Safely parse identifiers, timestamp, and interval.
-    cleaned = (
-        cleaned.withColumn(
-            "_encounter_id",
-            F.expr("try_cast(pat_enc_csn_id_coded AS BIGINT)"),
+    # Safely parse identifiers, timestamp, and optional interval.
+    typed = (
+        normalized
+        .withColumn(
+            DERIVED_COLUMNS["pat_enc_csn_id_coded"],
+            try_cast_bigint("pat_enc_csn_id_coded"),
         )
         .withColumn(
-            "_culture_order_id",
-            F.expr("try_cast(order_proc_id_coded AS BIGINT)"),
+            DERIVED_COLUMNS["order_proc_id_coded"],
+            try_cast_bigint("order_proc_id_coded"),
         )
         .withColumn(
-            "_culture_time",
-            F.try_to_timestamp(
-                F.col("order_time_jittered_utc"),
-                F.lit(TIMESTAMP_FORMAT),
-            ),
+            DERIVED_COLUMNS["order_time_jittered_utc"],
+            try_parse_timestamp("order_time_jittered_utc"),
         )
         .withColumn(
-            "_days_since_prior_medication",
-            F.expr("try_cast(medication_time_to_cultureTime AS INT)"),
+            DERIVED_COLUMNS["medication_time_to_cultureTime"],
+            try_cast_int("medication_time_to_cultureTime"),
         )
     )
 
@@ -94,89 +99,79 @@ def transform_antibiotic_subtype_exposure(
         & F.col("_days_since_prior_medication").isNull()
     )
 
-    negative_interval = F.col("_days_since_prior_medication") < 0
+    negative_interval = (
+        F.col("_days_since_prior_medication") < 0
+    )
 
-    rejection_reasons = F.filter(
-        F.array(
-            F.when(
-                F.col("anon_id").isNull(),
-                F.lit("missing_anon_id"),
-            ),
-            F.when(
-                F.col("_encounter_id").isNull(),
-                F.lit("invalid_or_missing_encounter_id"),
-            ),
-            F.when(
-                F.col("_culture_order_id").isNull(),
-                F.lit("invalid_or_missing_culture_order_id"),
-            ),
-            F.when(
-                F.col("_culture_time").isNull(),
-                F.lit("invalid_or_missing_culture_time"),
-            ),
+    rejection_conditions = {
+        "missing_anon_id": F.col("anon_id").isNull(),
+        "invalid_or_missing_encounter_id": (
+            F.col("_encounter_id").isNull()
         ),
-        lambda reason: reason.isNotNull(),
-    )
+        "invalid_or_missing_culture_order_id": (
+            F.col("_culture_order_id").isNull()
+        ),
+        "invalid_or_missing_culture_time": (
+            F.col("_culture_time").isNull()
+        ),
+    }
 
-    assessed = cleaned.withColumn(
+    assessed = typed.withColumn(
         "rejection_reasons",
-        rejection_reasons,
+        build_rejection_reasons(rejection_conditions),
     )
 
-    valid_condition = F.size("rejection_reasons") == 0
+    valid_condition = F.size(F.col("rejection_reasons")) == 0
 
-    # Retain original values for rejected records.
-    quarantine = assessed.filter(~valid_condition).select(
-        *[F.col(f"_raw_{column}").alias(column) for column in source_columns],
-        F.col("rejection_reasons"),
+    quarantine = select_quarantine_rows(
+        assessed,
+        source_columns,
     )
 
-    # Construct the Silver schema in dictionary-defined order.
+    # Construct the Silver schema in mapping-defined order.
     silver_columns = [
         F.col(
-            {
-                "pat_enc_csn_id_coded": "_encounter_id",
-                "order_proc_id_coded": "_culture_order_id",
-                "order_time_jittered_utc": "_culture_time",
-                "medication_time_to_cultureTime": ("_days_since_prior_medication"),
-            }.get(source_column, source_column)
+            DERIVED_COLUMNS.get(source_column, source_column)
         ).alias(silver_column)
         for source_column, silver_column in SOURCE_TO_SILVER.items()
     ]
 
     silver = assessed.filter(valid_condition).select(*silver_columns)
 
-    # Aggregate row and interval metrics in one Spark action.
+    # Aggregate row and interval metrics across all assessed records.
     metric_row = assessed.agg(
         F.count("*").alias("input_rows"),
-        F.sum(F.when(valid_condition, 1).otherwise(0)).alias("output_rows"),
-        F.sum(F.when(~valid_condition, 1).otherwise(0)).alias("quarantined_rows"),
-        F.sum(F.when(invalid_interval, 1).otherwise(0)).alias("invalid_intervals"),
-        F.sum(F.when(negative_interval, 1).otherwise(0)).alias("negative_intervals"),
+        F.sum(
+            F.when(valid_condition, 1).otherwise(0)
+        ).alias("output_rows"),
+        F.sum(
+            F.when(~valid_condition, 1).otherwise(0)
+        ).alias("quarantined_rows"),
+        F.sum(
+            F.when(invalid_interval, 1).otherwise(0)
+        ).alias("invalid_intervals"),
+        F.sum(
+            F.when(negative_interval, 1).otherwise(0)
+        ).alias("negative_intervals"),
     ).first()
 
     input_rows = int(metric_row["input_rows"] or 0)
     output_rows = int(metric_row["output_rows"] or 0)
     quarantined_rows = int(metric_row["quarantined_rows"] or 0)
 
-    if input_rows != output_rows + quarantined_rows:
-        raise RuntimeError(
-            "Antibiotic subtype exposure row reconciliation failed: "
-            f"input={input_rows}, output={output_rows}, "
-            f"quarantined={quarantined_rows}"
-        )
-
-    metrics = {
-        "input_rows": input_rows,
-        "output_rows": output_rows,
-        "quarantined_rows": quarantined_rows,
-        "invalid_intervals": int(metric_row["invalid_intervals"] or 0),
-        "negative_intervals": int(metric_row["negative_intervals"] or 0),
-        "null_placeholders_converted_total": sum(placeholder_metrics.values()),
-        **{
-            f"null_placeholders_converted.{column}": count
-            for column, count in placeholder_metrics.items()
+    metrics = build_row_metrics(
+        input_rows=input_rows,
+        output_rows=output_rows,
+        quarantined_rows=quarantined_rows,
+        null_placeholders_converted=placeholder_counts,
+        extra_metrics={
+            "invalid_intervals": int(
+                metric_row["invalid_intervals"] or 0
+            ),
+            "negative_intervals": int(
+                metric_row["negative_intervals"] or 0
+            ),
         },
-    }
+    )
 
     return silver, quarantine, metrics

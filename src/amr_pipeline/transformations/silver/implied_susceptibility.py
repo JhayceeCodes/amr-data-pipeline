@@ -1,7 +1,21 @@
+
 """Silver transformation for implied susceptibility observations."""
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
+
+from amr_pipeline.transformations.common.casting import (
+    try_cast_bigint,
+)
+from amr_pipeline.transformations.common.metrics import build_row_metrics
+from amr_pipeline.transformations.common.normalization import (
+    normalize_null_placeholders,
+)
+from amr_pipeline.transformations.common.quarantine import (
+    build_rejection_reasons,
+    select_quarantine_rows,
+)
+
 
 SOURCE_TO_SILVER = {
     "anon_id": "anon_id",
@@ -14,6 +28,11 @@ SOURCE_TO_SILVER = {
 }
 
 REQUIRED_COLUMNS = set(SOURCE_TO_SILVER)
+
+DERIVED_COLUMNS = {
+    "pat_enc_csn_id_coded": "_encounter_id",
+    "order_proc_id_coded": "_culture_order_id",
+}
 
 
 def transform_implied_susceptibility(
@@ -37,137 +56,72 @@ def transform_implied_susceptibility(
             f"{sorted(missing_columns)}"
         )
 
-    source_columns = source.columns
+    input_rows = source.count()
+    source_columns = list(source.columns)
 
-    # Count exact "Null" placeholders before normalization.
-    placeholder_expressions = [
-        F.sum(
-            F.when(F.col(column) == "Null", 1).otherwise(0)
-        ).alias(column)
-        for column in source_columns
-    ]
-
-    placeholder_row = source.agg(*placeholder_expressions).first()
-
-    null_placeholders_converted = {
-        column: int(placeholder_row[column] or 0)
-        for column in source_columns
-        if (placeholder_row[column] or 0) > 0
-    }
-
-    # Retain original values for rejected records.
-    normalized = source.select(
-        *[
-            F.when(
-                F.col(column) == "Null",
-                F.lit(None),
-            )
-            .otherwise(F.col(column))
-            .alias(column)
-            for column in source_columns
-        ],
-        *[
-            F.col(column).alias(f"_raw_{column}")
-            for column in source_columns
-        ],
+    # Normalize placeholders while preserving original values.
+    normalized, placeholder_counts = normalize_null_placeholders(
+        source,
+        preserve_raw=True,
     )
 
+    # Parse identifiers using shared safe-casting helpers.
     typed = (
-        normalized.withColumn(
-            "_encounter_id",
-            F.expr("try_cast(pat_enc_csn_id_coded AS BIGINT)"),
+        normalized
+        .withColumn(
+            DERIVED_COLUMNS["pat_enc_csn_id_coded"],
+            try_cast_bigint("pat_enc_csn_id_coded"),
         )
         .withColumn(
-            "_culture_order_id",
-            F.expr("try_cast(order_proc_id_coded AS BIGINT)"),
+            DERIVED_COLUMNS["order_proc_id_coded"],
+            try_cast_bigint("order_proc_id_coded"),
         )
     )
 
     # Required identity and observation fields.
-    # Susceptibility interpretations remain nullable.
-    rejection_reasons = F.filter(
-        F.array(
-            F.when(
-                F.col("anon_id").isNull(),
-                F.lit("missing_anon_id"),
-            ),
-            F.when(
-                F.col("_encounter_id").isNull(),
-                F.lit("invalid_or_missing_encounter_id"),
-            ),
-            F.when(
-                F.col("_culture_order_id").isNull(),
-                F.lit("invalid_or_missing_culture_order_id"),
-            ),
-            F.when(
-                F.col("organism").isNull(),
-                F.lit("missing_organism"),
-            ),
-            F.when(
-                F.col("antibiotic").isNull(),
-                F.lit("missing_antibiotic"),
-            ),
+    # Susceptibility interpretations intentionally remain nullable.
+    rejection_conditions = {
+        "missing_anon_id": F.col("anon_id").isNull(),
+        "invalid_or_missing_encounter_id": (
+            F.col("_encounter_id").isNull()
         ),
-        lambda reason: reason.isNotNull(),
-    )
+        "invalid_or_missing_culture_order_id": (
+            F.col("_culture_order_id").isNull()
+        ),
+        "missing_organism": F.col("organism").isNull(),
+        "missing_antibiotic": F.col("antibiotic").isNull(),
+    }
 
     assessed = typed.withColumn(
         "rejection_reasons",
-        rejection_reasons,
+        build_rejection_reasons(rejection_conditions),
     )
 
-    valid_condition = F.size("rejection_reasons") == 0
+    valid_condition = F.size(F.col("rejection_reasons")) == 0
 
+    quarantine = select_quarantine_rows(
+        assessed,
+        source_columns,
+    )
+
+    # Build the Silver output in dictionary-defined column order.
     silver_columns = [
-        (
-            F.col("_encounter_id")
-            if source_column == "pat_enc_csn_id_coded"
-            else F.col("_culture_order_id")
-            if source_column == "order_proc_id_coded"
-            else F.col(source_column)
+        F.col(
+            DERIVED_COLUMNS.get(source_column, source_column)
         ).alias(silver_column)
         for source_column, silver_column in SOURCE_TO_SILVER.items()
     ]
 
     silver = assessed.filter(valid_condition).select(*silver_columns)
 
-    quarantine = assessed.filter(~valid_condition).select(
-        *[
-            F.col(f"_raw_{column}").alias(column)
-            for column in source_columns
-        ],
-        F.col("rejection_reasons"),
+    output_rows = silver.count()
+    quarantined_rows = quarantine.count()
+
+    metrics = build_row_metrics(
+        input_rows=input_rows,
+        output_rows=output_rows,
+        quarantined_rows=quarantined_rows,
+        null_placeholders_converted=placeholder_counts,
     )
-
-    metrics_row = assessed.agg(
-        F.count("*").alias("input_rows"),
-        F.sum(
-            F.when(valid_condition, 1).otherwise(0)
-        ).alias("output_rows"),
-        F.sum(
-            F.when(~valid_condition, 1).otherwise(0)
-        ).alias("quarantined_rows"),
-    ).first()
-
-    input_rows = int(metrics_row["input_rows"] or 0)
-    output_rows = int(metrics_row["output_rows"] or 0)
-    quarantined_rows = int(metrics_row["quarantined_rows"] or 0)
-
-    if input_rows != output_rows + quarantined_rows:
-        raise RuntimeError(
-            "Implied susceptibility row reconciliation failed: "
-            f"input={input_rows}, output={output_rows}, "
-            f"quarantined={quarantined_rows}"
-        )
-
-    metrics = {
-        "input_rows": input_rows,
-        "output_rows": output_rows,
-        "quarantined_rows": quarantined_rows,
-        "null_placeholders_converted_total": sum(
-            null_placeholders_converted.values()
-        ),
-        "null_placeholders_converted": null_placeholders_converted,
-    }
 
     return silver, quarantine, metrics

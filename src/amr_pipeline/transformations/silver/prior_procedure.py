@@ -1,9 +1,25 @@
+
 """Silver transformation for the microbiology prior procedures."""
+
+from typing import Any
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-TIMESTAMP_FORMAT = "yyyy-MM-dd HH:mm:ssXXX"
+from amr_pipeline.transformations.common.casting import (
+    try_cast_bigint,
+    try_cast_int,
+    try_parse_timestamp,
+)
+from amr_pipeline.transformations.common.metrics import build_row_metrics
+from amr_pipeline.transformations.common.normalization import (
+    normalize_null_placeholders,
+)
+from amr_pipeline.transformations.common.quarantine import (
+    build_rejection_reasons,
+    select_quarantine_rows,
+)
+
 
 SOURCE_TO_SILVER = {
     "anon_id": "anon_id",
@@ -26,116 +42,88 @@ DERIVED_COLUMNS = {
     "pat_enc_csn_id_coded": "_encounter_id",
     "order_proc_id_coded": "_culture_order_id",
     "order_time_jittered_utc": "_culture_time",
-    "procedure_time_to_culturetime": "_days_since_prior_procedure",
+    "procedure_time_to_culturetime": (
+        "_days_since_prior_procedure"
+    ),
 }
 
 
 def transform_prior_procedures(
     source: DataFrame,
-) -> tuple[DataFrame, DataFrame, dict[str, int | dict[str, int]]]:
-    """Transform prior procedure records into Silver format.
+) -> tuple[DataFrame, DataFrame, dict[str, Any]]:
+    """Transform prior procedure records into Silver format."""
+    missing_required = REQUIRED_COLUMNS - set(source.columns)
 
-    Returns:
-        A tuple containing:
-            - Silver DataFrame.
-            - Quarantine DataFrame.
-            - Transformation metrics.
-    """
-    missing_columns = REQUIRED_COLUMNS - set(source.columns)
-
-    if missing_columns:
-        raise ValueError(f"Missing required source columns: {sorted(missing_columns)}")
+    if missing_required:
+        raise ValueError(
+            "Missing required source columns: "
+            f"{sorted(missing_required)}"
+        )
 
     interval_col = "procedure_time_to_culturetime"
 
+    # The interval column must exist, although its values are optional.
     if interval_col not in source.columns:
-        raise ValueError(f"Missing required source columns: {sorted({interval_col})}")
-
-    # Add a temporary identifier to track individual source rows.
-    source = source.withColumn(
-        "_source_row_id",
-        F.monotonically_increasing_id(),
-    )
-
-    source_columns = [column for column in source.columns if column != "_source_row_id"]
-
-    # Count exact "Null" placeholders before normalization.
-    placeholder_metrics = [
-        F.sum(F.when(F.col(column) == "Null", 1).otherwise(0)).alias(column)
-        for column in source_columns
-    ]
-
-    placeholder_counts = source.agg(*placeholder_metrics).first().asDict()
-
-    null_placeholders_converted = {
-        column: int(placeholder_counts[column] or 0) for column in source_columns
-    }
-
-    null_placeholders_converted_total = sum(null_placeholders_converted.values())
-
-    # Preserve original values for quarantine.
-    raw_source = source
-
-    # Normalize exact "Null" placeholders to SQL NULL.
-    normalized = source
-
-    for column in source_columns:
-        normalized = normalized.withColumn(
-            column,
-            F.when(
-                F.col(column) == "Null",
-                F.lit(None),
-            ).otherwise(F.col(column)),
+        raise ValueError(
+            "Missing required source columns: "
+            f"{sorted({interval_col})}"
         )
 
-    # Cast identifiers, timestamp, and interval.
+    missing_mapped = set(SOURCE_TO_SILVER) - set(source.columns)
+
+    if missing_mapped:
+        raise ValueError(
+            "Missing mapped source columns: "
+            f"{sorted(missing_mapped)}"
+        )
+
+    input_rows = source.count()
+    source_columns = source.columns
+
+    # Preserve original values and normalize exact Null placeholders.
+    normalized, placeholder_counts = normalize_null_placeholders(
+        source,
+        preserve_raw=True,
+    )
+
+    # Safely cast identifiers, timestamp, and interval.
     typed = (
-        normalized.withColumn(
+        normalized
+        .withColumn(
             "_encounter_id",
-            F.expr("try_cast(`pat_enc_csn_id_coded` AS BIGINT)"),
+            try_cast_bigint("pat_enc_csn_id_coded"),
         )
         .withColumn(
             "_culture_order_id",
-            F.expr("try_cast(`order_proc_id_coded` AS BIGINT)"),
+            try_cast_bigint("order_proc_id_coded"),
         )
         .withColumn(
             "_culture_time",
-            F.try_to_timestamp(
-                F.col("order_time_jittered_utc"),
-                F.lit(TIMESTAMP_FORMAT),
-            ),
+            try_parse_timestamp("order_time_jittered_utc"),
         )
         .withColumn(
             "_days_since_prior_procedure",
-            F.expr(f"try_cast(`{interval_col}` AS INT)"),
+            try_cast_int(interval_col),
         )
     )
 
-    # Identify records that fail required-field validation.
-    rejection_reasons = F.filter(
-        F.array(
-            F.when(
-                F.col("anon_id").isNull(),
-                F.lit("missing_anon_id"),
+    # The interval is optional and does not participate in rejection.
+    rejection_reasons = build_rejection_reasons(
+        {
+            "missing_anon_id": F.col("anon_id").isNull(),
+            "invalid_or_missing_encounter_id": (
+                F.col("_encounter_id").isNull()
             ),
-            F.when(
-                F.col("_encounter_id").isNull(),
-                F.lit("invalid_or_missing_encounter_id"),
+            "invalid_or_missing_culture_order_id": (
+                F.col("_culture_order_id").isNull()
             ),
-            F.when(
-                F.col("_culture_order_id").isNull(),
-                F.lit("invalid_or_missing_culture_order_id"),
+            "invalid_or_missing_culture_time": (
+                F.col("_culture_time").isNull()
             ),
-            F.when(
-                F.col("_culture_time").isNull(),
-                F.lit("invalid_or_missing_culture_time"),
+            "missing_procedure_name": (
+                F.col("procedure_description").isNull()
             ),
-            F.when(
-                F.col("procedure_description").isNull(),
-                F.lit("missing_procedure_name"),
-            ),
-        ),
-        lambda reason: reason.isNotNull(),
+        }
     )
 
     validated = typed.withColumn(
@@ -145,61 +133,58 @@ def transform_prior_procedures(
 
     valid_condition = F.size("rejection_reasons") == 0
 
-    valid_records = validated.filter(valid_condition)
-    rejected_records = validated.filter(~valid_condition)
-
     # Build the Silver dataset.
-    silver = valid_records.select(
-        *[
-            (
-                F.col(DERIVED_COLUMNS[column])
-                if column in DERIVED_COLUMNS
-                else F.col(column)
-            ).alias(silver_column)
-            for column, silver_column in SOURCE_TO_SILVER.items()
-        ]
+    silver_columns = [
+        (
+            F.col(DERIVED_COLUMNS[column])
+            if column in DERIVED_COLUMNS
+            else F.col(column)
+        ).alias(silver_column)
+        for column, silver_column in SOURCE_TO_SILVER.items()
+    ]
+
+    silver = validated.filter(valid_condition).select(*silver_columns)
+
+    quarantine = select_quarantine_rows(
+        validated,
+        source_columns,
     )
 
-    # Retrieve original source values for rejected rows.
-    quarantine = raw_source.join(
-        rejected_records.select(
-            "_source_row_id",
-            "rejection_reasons",
-        ),
-        on="_source_row_id",
-        how="inner",
-    ).select(
-        *[F.col(column) for column in source_columns],
-        "rejection_reasons",
-    )
-
-    # Calculate interval quality metrics.
+    # Interval metrics cover all assessed records.
     invalid_interval_condition = (
-        F.col(interval_col).isNotNull() & F.col("_days_since_prior_procedure").isNull()
+        F.col(interval_col).isNotNull()
+        & F.col("_days_since_prior_procedure").isNull()
     )
 
-    negative_interval_condition = F.col("_days_since_prior_procedure") < 0
+    negative_interval_condition = (
+        F.col("_days_since_prior_procedure") < 0
+    )
 
-    metrics_row = validated.agg(
-        F.count("*").alias("input_rows"),
-        F.sum(F.when(valid_condition, 1).otherwise(0)).alias("output_rows"),
-        F.sum(F.when(~valid_condition, 1).otherwise(0)).alias("quarantined_rows"),
-        F.sum(F.when(invalid_interval_condition, 1).otherwise(0)).alias(
-            "invalid_intervals"
-        ),
-        F.sum(F.when(negative_interval_condition, 1).otherwise(0)).alias(
-            "negative_intervals"
-        ),
+    interval_metrics = validated.agg(
+        F.sum(
+            F.when(invalid_interval_condition, 1).otherwise(0)
+        ).alias("invalid_intervals"),
+        F.sum(
+            F.when(negative_interval_condition, 1).otherwise(0)
+        ).alias("negative_intervals"),
     ).first()
 
-    metrics = {
-        "input_rows": int(metrics_row["input_rows"] or 0),
-        "output_rows": int(metrics_row["output_rows"] or 0),
-        "quarantined_rows": int(metrics_row["quarantined_rows"] or 0),
-        "invalid_intervals": int(metrics_row["invalid_intervals"] or 0),
-        "negative_intervals": int(metrics_row["negative_intervals"] or 0),
-        "null_placeholders_converted_total": (null_placeholders_converted_total),
-        "null_placeholders_converted": null_placeholders_converted,
-    }
+    output_rows = silver.count()
+    quarantined_rows = quarantine.count()
+
+    metrics = build_row_metrics(
+        input_rows=input_rows,
+        output_rows=output_rows,
+        quarantined_rows=quarantined_rows,
+        null_placeholders_converted=placeholder_counts,
+        extra_metrics={
+            "invalid_intervals": int(
+                interval_metrics["invalid_intervals"] or 0
+            ),
+            "negative_intervals": int(
+                interval_metrics["negative_intervals"] or 0
+            ),
+        },
+    )
 
     return silver, quarantine, metrics

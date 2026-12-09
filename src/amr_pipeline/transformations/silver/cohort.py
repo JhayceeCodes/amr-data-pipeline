@@ -1,3 +1,4 @@
+
 """Silver transformation for microbiology culture cohort records."""
 
 from pyspark.sql import Column, DataFrame
@@ -45,16 +46,6 @@ DERIVED_COLUMNS = {
     "was_positive": "_was_positive",
 }
 
-REQUIRED_FIELDS = {
-    "anon_id": "missing_anon_id",
-    "pat_enc_csn_id_coded": "invalid_encounter_id",
-    "order_proc_id_coded": "invalid_culture_order_id",
-    "order_time_jittered_utc": "invalid_culture_time",
-    "was_positive": "invalid_was_positive",
-}
-
-SILVER_COLUMNS = list(SOURCE_TO_SILVER.values())
-
 
 def _is_invalid_boolean(column: str) -> Column:
     """Return true when a non-null value is not a supported Boolean flag."""
@@ -71,10 +62,10 @@ def transform_cohort(
 ) -> tuple[DataFrame, DataFrame, dict]:
     """Transform Bronze culture cohort records into Silver and quarantine.
 
-    Exact ``"Null"`` placeholders are converted to SQL NULL. Required
-    identifiers, the culture timestamp, and the positive-culture flag are
-    validated. Invalid required values are quarantined with their original
-    source values and rejection reasons.
+    Exact "Null" placeholders are converted to SQL NULL. Required identifiers,
+    the culture timestamp, and the positive-culture flag are validated.
+    Invalid required values are quarantined with their original source values
+    and rejection reasons.
 
     Optional fields are retained as NULL when missing. Distinct observations
     are preserved; this transformation does not deduplicate source records.
@@ -98,14 +89,13 @@ def transform_cohort(
 
     input_rows = source.count()
 
-    # Normalize placeholders while retaining original values for quarantine.
-    # Requires normalize_null_placeholders(..., preserve_raw=True).
+    # Normalize placeholders while preserving original values for quarantine.
     normalized, placeholder_counts = normalize_null_placeholders(
         source,
         preserve_raw=True,
     )
 
-    # Build parsed fields using the shared safe-casting helpers.
+    # Build parsed fields using shared safe-casting helpers.
     assessed = (
         normalized
         .withColumn(
@@ -137,14 +127,20 @@ def transform_cohort(
     # Construct rejection conditions against the parsed fields.
     rejection_conditions = {
         "missing_anon_id": F.col("anon_id").isNull(),
-        "invalid_or_missing_encounter_id": F.col("_encounter_id").isNull(),
-        "invalid_or_missing_culture_order_id": F.col("_culture_order_id").isNull(),
-        "invalid_or_missing_culture_time": (
-                F.col("order_time_jittered_utc").isNull()
-                | F.col("_culture_time").isNull()
+        "invalid_or_missing_encounter_id": (
+            F.col("_encounter_id").isNull()
         ),
-        "invalid_or_missing_was_positive": _is_invalid_boolean("was_positive"),
+        "invalid_or_missing_culture_order_id": (
+            F.col("_culture_order_id").isNull()
+        ),
+        "invalid_or_missing_culture_time": (
+            F.col("_culture_time").isNull()
+        ),
+        "invalid_or_missing_was_positive": (
+            _is_invalid_boolean("was_positive")
+        ),
     }
+
     assessed = assessed.withColumn(
         "rejection_reasons",
         build_rejection_reasons(rejection_conditions),
@@ -157,21 +153,41 @@ def transform_cohort(
         source_columns,
     )
 
-    # Select only accepted rows and build the standardized Silver schema.
-    accepted = assessed.filter(F.size("rejection_reasons") == 0)
-
-    silver = accepted.select(
-        F.col("anon_id").cast("string").alias("anon_id"),
-        F.col("_encounter_id").cast("long").alias("encounter_id"),
-        F.col("_culture_order_id").cast("long").alias("culture_order_id"),
-        F.col("_culture_time").alias("culture_time"),
-        F.col("ordering_mode").cast("string").alias("care_setting"),
-        F.col("culture_description").cast("string").alias("culture_type"),
-        F.col("_was_positive").cast("boolean").alias("was_positive"),
-        F.col("organism").cast("string").alias("organism"),
-        F.col("antibiotic").cast("string").alias("antibiotic"),
-        F.col("susceptibility").cast("string").alias("susceptibility"),
+    # Select accepted records and construct the standardized Silver schema.
+    accepted = assessed.filter(
+        F.size(F.col("rejection_reasons")) == 0
     )
+
+    silver_columns = []
+
+    for source_column, silver_column in SOURCE_TO_SILVER.items():
+        working_column = DERIVED_COLUMNS.get(
+            source_column,
+            source_column,
+        )
+
+        expression = F.col(working_column)
+
+        if source_column in {
+            "anon_id",
+            "ordering_mode",
+            "culture_description",
+            "organism",
+            "antibiotic",
+            "susceptibility",
+        }:
+            expression = expression.cast("string")
+        elif source_column in {
+            "pat_enc_csn_id_coded",
+            "order_proc_id_coded",
+        }:
+            expression = expression.cast("long")
+        elif source_column == "was_positive":
+            expression = expression.cast("boolean")
+
+        silver_columns.append(expression.alias(silver_column))
+
+    silver = accepted.select(*silver_columns)
 
     output_rows = silver.count()
     quarantined_rows = quarantine.count()

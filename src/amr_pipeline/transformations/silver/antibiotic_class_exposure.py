@@ -1,7 +1,23 @@
+
+"""Silver transformation for antibiotic class exposure records."""
+
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-TIMESTAMP_FORMAT = "yyyy-MM-dd HH:mm:ssXXX"
+from amr_pipeline.transformations.common.casting import (
+    try_cast_bigint,
+    try_cast_int,
+    try_parse_timestamp,
+)
+from amr_pipeline.transformations.common.metrics import build_row_metrics
+from amr_pipeline.transformations.common.normalization import (
+    normalize_null_placeholders,
+)
+from amr_pipeline.transformations.common.quarantine import (
+    build_rejection_reasons,
+    select_quarantine_rows,
+)
+
 
 SOURCE_TO_SILVER = {
     "anon_id": "anon_id",
@@ -14,15 +30,13 @@ SOURCE_TO_SILVER = {
     "time_to_culturetime": "days_before_culture",
 }
 
-REQUIRED_COLUMNS = {
-    "anon_id",
-    "pat_enc_csn_id_coded",
-    "order_proc_id_coded",
-    "order_time_jittered_utc",
-    "medication_category",
-    "medication_name",
-    "antibiotic_class",
-    "time_to_culturetime",
+REQUIRED_COLUMNS = set(SOURCE_TO_SILVER)
+
+DERIVED_COLUMNS = {
+    "pat_enc_csn_id_coded": "_encounter_id",
+    "order_proc_id_coded": "_culture_order_id",
+    "order_time_jittered_utc": "_culture_time",
+    "time_to_culturetime": "_days_before_culture",
 }
 
 
@@ -31,7 +45,7 @@ def transform_antibiotic_class_exposure(
 ) -> tuple[DataFrame, DataFrame, dict]:
     """Transform antibiotic class exposure records into Silver.
 
-    Exact 'Null' placeholders become SQL NULL. Required identifier and
+    Exact "Null" placeholders become SQL NULL. Required identifier and
     timestamp failures are quarantined. Optional missing values and invalid
     intervals are retained, with invalid intervals represented as NULL.
 
@@ -39,68 +53,40 @@ def transform_antibiotic_class_exposure(
     distinct exposure intervals.
     """
     missing_columns = REQUIRED_COLUMNS - set(source.columns)
+
     if missing_columns:
-        raise ValueError(f"Missing required source columns: {sorted(missing_columns)}")
+        raise ValueError(
+            "Missing required source columns: "
+            f"{sorted(missing_columns)}"
+        )
 
     input_rows = source.count()
+    source_columns = list(source.columns)
 
-    placeholder_counts = {}
-    normalized = source
-
-    for column in source.columns:
-        count = source.filter(F.col(column) == "Null").count()
-        placeholder_counts[column] = count
-
-        normalized = normalized.withColumn(
-            column,
-            F.when(F.col(column) == "Null", F.lit(None)).otherwise(F.col(column)),
-        )
-
-    # Retain original values for quarantine investigation.
-    for column in source.columns:
-        normalized = normalized.withColumnRenamed(
-            column,
-            f"_raw_{column}",
-        )
+    # Normalize placeholders while preserving original source values.
+    normalized, placeholder_counts = normalize_null_placeholders(
+        source,
+        preserve_raw=True,
+    )
 
     # Build parsed fields without modifying the retained raw values.
-    parsed = normalized
-
     parsed = (
-        parsed.withColumn(
-            "anon_id",
-            F.col("_raw_anon_id"),
+        normalized
+        .withColumn(
+            DERIVED_COLUMNS["pat_enc_csn_id_coded"],
+            try_cast_bigint("pat_enc_csn_id_coded"),
         )
         .withColumn(
-            "encounter_id",
-            F.expr("try_cast(_raw_pat_enc_csn_id_coded AS BIGINT)"),
+            DERIVED_COLUMNS["order_proc_id_coded"],
+            try_cast_bigint("order_proc_id_coded"),
         )
         .withColumn(
-            "culture_order_id",
-            F.expr("try_cast(_raw_order_proc_id_coded AS BIGINT)"),
+            DERIVED_COLUMNS["order_time_jittered_utc"],
+            try_parse_timestamp("order_time_jittered_utc"),
         )
         .withColumn(
-            "culture_time",
-            F.try_to_timestamp(
-                F.col("_raw_order_time_jittered_utc"),
-                F.lit(TIMESTAMP_FORMAT),
-            ),
-        )
-        .withColumn(
-            "med_category",
-            F.col("_raw_medication_category"),
-        )
-        .withColumn(
-            "medication",
-            F.col("_raw_medication_name"),
-        )
-        .withColumn(
-            "antibiotic_class",
-            F.col("_raw_antibiotic_class"),
-        )
-        .withColumn(
-            "days_before_culture",
-            F.expr("try_cast(_raw_time_to_culturetime AS INT)"),
+            DERIVED_COLUMNS["time_to_culturetime"],
+            try_cast_int("time_to_culturetime"),
         )
     )
 
@@ -108,61 +94,60 @@ def transform_antibiotic_class_exposure(
     # for a record to remain in Silver.
     rejection_conditions = {
         "missing_anon_id": F.col("anon_id").isNull(),
-        "invalid_encounter_id": F.col("encounter_id").isNull(),
-        "invalid_culture_order_id": F.col("culture_order_id").isNull(),
-        "invalid_culture_time": F.col("culture_time").isNull(),
-    }
-
-    rejection_reasons = F.filter(
-        F.array(
-            *[
-                F.when(condition, F.lit(reason))
-                for reason, condition in rejection_conditions.items()
-            ]
+        "invalid_encounter_id": F.col("_encounter_id").isNull(),
+        "invalid_culture_order_id": (
+            F.col("_culture_order_id").isNull()
         ),
-        lambda reason: reason.isNotNull(),
-    )
+        "invalid_culture_time": F.col("_culture_time").isNull(),
+    }
 
     classified = parsed.withColumn(
         "rejection_reasons",
-        rejection_reasons,
+        build_rejection_reasons(rejection_conditions),
     )
 
-    quarantine = classified.filter(F.size("rejection_reasons") > 0)
+    valid_condition = F.size(F.col("rejection_reasons")) == 0
 
-    valid = classified.filter(F.size("rejection_reasons") == 0)
+    quarantine = select_quarantine_rows(
+        classified,
+        source_columns,
+    )
 
+    # Construct the Silver schema in mapping-defined order.
     silver_columns = [
-        "anon_id",
-        "encounter_id",
-        "culture_order_id",
-        "culture_time",
-        "med_category",
-        "medication",
-        "antibiotic_class",
-        "days_before_culture",
+        F.col(
+            DERIVED_COLUMNS.get(source_column, source_column)
+        ).alias(silver_column)
+        for source_column, silver_column in SOURCE_TO_SILVER.items()
     ]
+
+    valid = classified.filter(valid_condition)
 
     silver = valid.select(*silver_columns)
 
+    # Preserve the existing metric definition: interval quality metrics
+    # are calculated over accepted records only.
     invalid_intervals = valid.filter(
-        F.col("_raw_time_to_culturetime").isNotNull()
-        & F.col("days_before_culture").isNull()
+        F.col("time_to_culturetime").isNotNull()
+        & F.col("_days_before_culture").isNull()
     ).count()
 
-    negative_intervals = valid.filter(F.col("days_before_culture") < 0).count()
+    negative_intervals = valid.filter(
+        F.col("_days_before_culture") < 0
+    ).count()
 
     output_rows = silver.count()
     quarantined_rows = quarantine.count()
 
-    metrics = {
-        "input_rows": input_rows,
-        "output_rows": output_rows,
-        "quarantined_rows": quarantined_rows,
-        "invalid_intervals": invalid_intervals,
-        "negative_intervals": negative_intervals,
-        "null_placeholders_converted_total": sum(placeholder_counts.values()),
-        "null_placeholders_converted_by_column": placeholder_counts,
-    }
+    metrics = build_row_metrics(
+        input_rows=input_rows,
+        output_rows=output_rows,
+        quarantined_rows=quarantined_rows,
+        null_placeholders_converted=placeholder_counts,
+        extra_metrics={
+            "invalid_intervals": invalid_intervals,
+            "negative_intervals": negative_intervals,
+        },
+    )
 
     return silver, quarantine, metrics

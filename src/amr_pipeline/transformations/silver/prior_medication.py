@@ -1,7 +1,24 @@
+
 """Silver transformation for prior medication records."""
+
+from typing import Any
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
+
+from amr_pipeline.transformations.common.casting import (
+    try_cast_bigint,
+    try_cast_double,
+)
+from amr_pipeline.transformations.common.metrics import build_row_metrics
+from amr_pipeline.transformations.common.normalization import (
+    normalize_null_placeholders,
+)
+from amr_pipeline.transformations.common.quarantine import (
+    build_rejection_reasons,
+    select_quarantine_rows,
+)
+
 
 SOURCE_TO_SILVER = {
     "anon_id": "anon_id",
@@ -18,143 +35,95 @@ REQUIRED_COLUMNS = {
     "order_proc_id_coded",
 }
 
-# Source fields that require parsing or type conversion.
 DERIVED_COLUMNS = {
     "pat_enc_csn_id_coded": "_encounter_id",
     "order_proc_id_coded": "_culture_order_id",
     "medication_time_to_culturetime": "_days_since_prior_medication",
 }
 
-# Explicit output types for fields that need casting.
-COLUMN_CASTS = {
-    "anon_id": "string",
-}
-
 
 def transform_prior_medication(
     source: DataFrame,
-) -> tuple[DataFrame, DataFrame, dict[str, int]]:
-    """Transform Bronze prior medication records into Silver and quarantine."""
+) -> tuple[DataFrame, DataFrame, dict[str, Any]]:
+    """Transform Bronze prior medication records into Silver format."""
+    missing_required = REQUIRED_COLUMNS - set(source.columns)
 
-    # Validate the source schema.
-    missing_columns = REQUIRED_COLUMNS - set(source.columns)
-
-    if missing_columns:
+    if missing_required:
         raise ValueError(
             "Bronze prior medication is missing required columns: "
-            f"{sorted(missing_columns)}"
+            f"{sorted(missing_required)}"
         )
 
-    # Validate that every mapped source column exists.
-    mapped_columns = set(SOURCE_TO_SILVER)
-    missing_mapped_columns = mapped_columns - set(source.columns)
+    missing_mapped = set(SOURCE_TO_SILVER) - set(source.columns)
 
-    if missing_mapped_columns:
+    if missing_mapped:
         raise ValueError(
             "Bronze prior medication is missing mapped columns: "
-            f"{sorted(missing_mapped_columns)}"
+            f"{sorted(missing_mapped)}"
         )
 
-    # Capture the original input count.
     input_rows = source.count()
 
     # Remove exact duplicate source records.
-    # All source columns participate in the equality comparison.
+    # Every original source column participates in deduplication.
     deduplicated = source.dropDuplicates(source.columns)
 
     deduplicated_rows = deduplicated.count()
     duplicate_rows_removed = input_rows - deduplicated_rows
 
-    # Capture exact placeholder counts after deduplication.
-    placeholder_metrics = {
-        column: deduplicated.filter(F.col(column) == "Null").count()
-        for column in deduplicated.columns
-    }
+    source_columns = deduplicated.columns
 
-    placeholder_metrics = {
-        column: count for column, count in placeholder_metrics.items() if count > 0
-    }
+    # Preserve original values and normalize after deduplication.
+    normalized, placeholder_counts = normalize_null_placeholders(
+        deduplicated,
+        preserve_raw=True,
+    )
 
-    # Retain original source values for rejected records.
-    cleaned = deduplicated
-
-    for column in deduplicated.columns:
-        cleaned = cleaned.withColumn(
-            f"_raw_{column}",
-            F.col(column),
-        )
-
-    # Convert exact "Null" placeholders to SQL NULL.
-    for column in deduplicated.columns:
-        cleaned = cleaned.withColumn(
-            column,
-            F.when(
-                F.col(column) == "Null",
-                F.lit(None),
-            ).otherwise(F.col(column)),
-        )
-
-    # Parse required identifiers.
-    cleaned = (
-        cleaned.withColumn(
-            DERIVED_COLUMNS["pat_enc_csn_id_coded"],
-            F.expr("try_cast(pat_enc_csn_id_coded AS BIGINT)"),
+    typed = (
+        normalized
+        .withColumn(
+            "_encounter_id",
+            try_cast_bigint("pat_enc_csn_id_coded"),
         )
         .withColumn(
-            DERIVED_COLUMNS["order_proc_id_coded"],
-            F.expr("try_cast(order_proc_id_coded AS BIGINT)"),
+            "_culture_order_id",
+            try_cast_bigint("order_proc_id_coded"),
         )
         .withColumn(
-            DERIVED_COLUMNS["medication_time_to_culturetime"],
-            F.expr("try_cast(medication_time_to_culturetime AS DOUBLE)"),
+            "_days_since_prior_medication",
+            try_cast_double("medication_time_to_culturetime"),
         )
     )
 
-    # Identify malformed medication intervals.
-    # The interval is not a required field, so malformed values
-    # are recorded as DQ metrics rather than quarantined.
-    invalid_interval = (
+    # The interval is optional. Malformed values are tracked, not rejected.
+    invalid_interval_condition = (
         F.col("medication_time_to_culturetime").isNotNull()
         & F.col("_days_since_prior_medication").isNull()
     )
 
-    invalid_interval_count = cleaned.filter(invalid_interval).count()
-
-    # Flag negative intervals without changing or rejecting them.
-    negative_interval_count = cleaned.filter(
+    negative_interval_condition = (
         F.col("_days_since_prior_medication") < 0
-    ).count()
-
-    # Build rejection reasons for invalid required fields.
-    rejection_reasons = F.array_compact(
-        F.array(
-            F.when(
-                F.col("anon_id").isNull(),
-                F.lit("missing_anon_id"),
-            ),
-            F.when(
-                F.col("_encounter_id").isNull(),
-                F.lit("invalid_or_missing_encounter_id"),
-            ),
-            F.when(
-                F.col("_culture_order_id").isNull(),
-                F.lit("invalid_or_missing_culture_order_id"),
-            ),
-        )
     )
 
-    assessed = cleaned.withColumn(
+    rejection_reasons = build_rejection_reasons(
+        {
+            "missing_anon_id": F.col("anon_id").isNull(),
+            "invalid_or_missing_encounter_id": (
+                F.col("_encounter_id").isNull()
+            ),
+            "invalid_or_missing_culture_order_id": (
+                F.col("_culture_order_id").isNull()
+            ),
+        }
+    )
+
+    assessed = typed.withColumn(
         "rejection_reasons",
         rejection_reasons,
     )
 
-    # Preserve original source values in quarantine.
-    quarantine = assessed.filter(F.size(F.col("rejection_reasons")) > 0).select(
-        *[F.col(f"_raw_{column}").alias(column) for column in deduplicated.columns],
-        F.col("rejection_reasons"),
-    )
+    valid_condition = F.size("rejection_reasons") == 0
 
-    # Dynamically construct the Silver output columns.
     silver_columns = []
 
     for source_column, silver_column in SOURCE_TO_SILVER.items():
@@ -165,42 +134,44 @@ def transform_prior_medication(
 
         expression = F.col(working_column)
 
-        if source_column in COLUMN_CASTS:
-            expression = expression.cast(COLUMN_CASTS[source_column])
+        if source_column == "anon_id":
+            expression = expression.cast("string")
 
         silver_columns.append(expression.alias(silver_column))
 
-    silver = assessed.filter(F.size(F.col("rejection_reasons")) == 0).select(
-        *silver_columns
+    silver = assessed.filter(valid_condition).select(*silver_columns)
+
+    quarantine = select_quarantine_rows(
+        assessed,
+        source_columns,
     )
 
-    # Reconcile original input, duplicates, Silver, and quarantine.
+    interval_metrics = assessed.agg(
+        F.sum(
+            F.when(invalid_interval_condition, 1).otherwise(0)
+        ).alias("invalid_medication_intervals"),
+        F.sum(
+            F.when(negative_interval_condition, 1).otherwise(0)
+        ).alias("negative_medication_intervals"),
+    ).first()
+
     output_rows = silver.count()
     quarantined_rows = quarantine.count()
 
-    if input_rows != (duplicate_rows_removed + output_rows + quarantined_rows):
-        raise RuntimeError(
-            "Prior medication row reconciliation failed: "
-            f"input={input_rows}, "
-            f"duplicates_removed={duplicate_rows_removed}, "
-            f"output={output_rows}, "
-            f"quarantined={quarantined_rows}"
-        )
-
-    # Collect transformation metrics.
-    metrics = {
-        "input_rows": input_rows,
-        "deduplicated_rows": deduplicated_rows,
-        "duplicate_rows_removed": duplicate_rows_removed,
-        "output_rows": output_rows,
-        "quarantined_rows": quarantined_rows,
-        "invalid_medication_intervals": invalid_interval_count,
-        "negative_medication_intervals": negative_interval_count,
-        "null_placeholders_converted_total": sum(placeholder_metrics.values()),
-        **{
-            f"null_placeholders_converted.{column}": count
-            for column, count in placeholder_metrics.items()
+    metrics = build_row_metrics(
+        input_rows=input_rows,
+        output_rows=output_rows,
+        quarantined_rows=quarantined_rows,
+        duplicate_rows_removed=duplicate_rows_removed,
+        null_placeholders_converted=placeholder_counts,
+        extra_metrics={
+            "invalid_medication_intervals": int(
+                interval_metrics["invalid_medication_intervals"] or 0
+            ),
+            "negative_medication_intervals": int(
+                interval_metrics["negative_medication_intervals"] or 0
+            ),
         },
-    }
+    )
 
     return silver, quarantine, metrics
