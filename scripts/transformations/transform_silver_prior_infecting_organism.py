@@ -31,7 +31,7 @@ SOURCE_PATH = (
     / "parquet"
     / "microbiology_culture_prior_infecting_organism"
 )
-SILVER_PATH = SILVER_DIR / "prior_infecting_organism"
+SILVER_PATH = SILVER_DIR / "silver_prior_infecting_organism"
 QUARANTINE_PATH = SILVER_QUARANTINE_DIR / "prior_infecting_organism"
 STAGING_ROOT = SILVER_DIR / "_staging"
 

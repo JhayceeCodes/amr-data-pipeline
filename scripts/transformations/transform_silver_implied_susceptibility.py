@@ -28,7 +28,7 @@ SOURCE_PATH = (
     / "parquet"
     / "microbiology_cultures_implied_susceptibility"
 )
-SILVER_PATH = SILVER_DIR / "implied_susceptibility"
+SILVER_PATH = SILVER_DIR / "silver_implied_susceptibility"
 QUARANTINE_PATH = (
     SILVER_QUARANTINE_DIR / "implied_susceptibility"
 )

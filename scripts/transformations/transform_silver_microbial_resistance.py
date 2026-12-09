@@ -27,7 +27,7 @@ from amr_pipeline.transformations.silver.microbial_resistance import (
 logger = logging.getLogger(__name__)
 
 SOURCE_PATH = BRONZE_DIR / "parquet" / "microbiology_cultures_microbial_resistance"
-SILVER_PATH = SILVER_DIR / "microbial_resistance"
+SILVER_PATH = SILVER_DIR / "silver_microbial_resistance"
 QUARANTINE_PATH = SILVER_QUARANTINE_DIR / "microbial_resistance"
 STAGING_ROOT = SILVER_DIR / "_staging"
 

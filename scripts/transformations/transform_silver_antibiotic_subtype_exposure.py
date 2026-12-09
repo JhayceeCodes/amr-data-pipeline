@@ -28,7 +28,7 @@ SOURCE_PATH = (
     / "parquet"
     / "microbiology_cultures_antibiotic_subtype_exposure"
 )
-SILVER_PATH = SILVER_DIR / "antibiotic_subtype_exposure"
+SILVER_PATH = SILVER_DIR / "silver_antibiotic_subtype_exposure"
 QUARANTINE_PATH = (
     SILVER_QUARANTINE_DIR / "antibiotic_subtype_exposure"
 )

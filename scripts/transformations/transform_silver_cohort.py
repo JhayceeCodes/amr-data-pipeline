@@ -22,7 +22,7 @@ from amr_pipeline.transformations.silver.cohort import transform_cohort
 logger = logging.getLogger(__name__)
 
 SOURCE_PATH = BRONZE_DIR / "parquet" / "microbiology_cultures_cohort"
-SILVER_PATH = SILVER_DIR / "cohort"
+SILVER_PATH = SILVER_DIR / "silver_culture_cohort"
 QUARANTINE_PATH = SILVER_QUARANTINE_DIR / "cohort"
 STAGING_ROOT = SILVER_DIR / "_staging"
 

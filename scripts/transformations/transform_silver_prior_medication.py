@@ -24,7 +24,7 @@ from amr_pipeline.transformations.silver.prior_medication import (
 logger = logging.getLogger(__name__)
 
 SOURCE_PATH = BRONZE_DIR / "parquet" / "microbiology_cultures_prior_med"
-SILVER_PATH = SILVER_DIR / "prior_medication"
+SILVER_PATH = SILVER_DIR / "silver_prior_medication"
 QUARANTINE_PATH = SILVER_QUARANTINE_DIR / "prior_medication"
 STAGING_ROOT = SILVER_DIR / "_staging"
 
