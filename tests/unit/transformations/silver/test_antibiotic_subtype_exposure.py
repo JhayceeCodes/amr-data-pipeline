@@ -80,11 +80,11 @@ def test_casts_identifiers_timestamp_and_interval(spark):
 
     row = silver.first()
 
-    assert row.anon_id == "JC661393"
-    assert row.encounter_id == 131323239770
-    assert row.culture_order_id == 764294462
-    assert row.culture_time is not None
-    assert row.days_since_prior_medication == 31
+    assert row["anon_id"] == "JC661393"
+    assert row["encounter_id"] == 131323239770
+    assert row["culture_order_id"] == 764294462
+    assert row["culture_time"] is not None
+    assert row["days_since_prior_medication"] == 31
 
 
 def test_preserves_repeated_exposure_records_with_different_intervals(spark):
@@ -200,9 +200,9 @@ def test_quarantine_preserves_raw_values(spark):
     row = quarantine.first()
 
     assert silver.count() == 0
-    assert row.pat_enc_csn_id_coded == "invalid-id"
-    assert row.medication_time_to_cultureTime == "15"
-    assert "invalid_or_missing_encounter_id" in row.rejection_reasons
+    assert row["pat_enc_csn_id_coded"] == "invalid-id"
+    assert row["medication_time_to_cultureTime"] == "15"
+    assert "invalid_or_missing_encounter_id" in row["rejection_reasons"]
 
 
 def test_collects_multiple_rejection_reasons(spark):
@@ -245,15 +245,15 @@ def test_converts_exact_null_placeholders_to_sql_null(spark):
     row = silver.first()
 
     assert quarantine.count() == 0
-    assert row.med_category is None
-    assert row.medication is None
-    assert row.subtype is None
-    assert row.subtype_category is None
+    assert row["med_category"] is None
+    assert row["medication"] is None
+    assert row["subtype"] is None
+    assert row["subtype_category"] is None
 
-    assert metrics["null_placeholders_converted.medication_category"] == 1
-    assert metrics["null_placeholders_converted.medication_name"] == 1
-    assert metrics["null_placeholders_converted.antibiotic_subtype"] == 1
-    assert metrics["null_placeholders_converted.antibiotic_subtype_category"] == 1
+    assert metrics["null_placeholders_converted"]["medication_category"] == 1
+    assert metrics["null_placeholders_converted"]["medication_name"] == 1
+    assert metrics["null_placeholders_converted"]["antibiotic_subtype"] == 1
+    assert metrics["null_placeholders_converted"]["antibiotic_subtype_category"] == 1
 
 
 def test_preserves_optional_missing_values(spark):
@@ -274,11 +274,11 @@ def test_preserves_optional_missing_values(spark):
 
     assert silver.count() == 1
     assert quarantine.count() == 0
-    assert row.med_category is None
-    assert row.medication is None
-    assert row.subtype is None
-    assert row.subtype_category is None
-    assert row.days_since_prior_medication is None
+    assert row["med_category"] is None
+    assert row["medication"] is None
+    assert row["subtype"] is None
+    assert row["subtype_category"] is None
+    assert row["days_since_prior_medication"] is None
 
 
 def test_invalid_interval_is_retained_and_counted(spark):

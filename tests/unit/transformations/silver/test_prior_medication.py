@@ -243,9 +243,9 @@ def test_null_placeholders_are_converted_to_sql_null(spark, prior_medication_row
     assert record["days_since_prior_medication"] is None
     assert record["med_category"] is None
 
-    assert metrics["null_placeholders_converted.medication_name"] == 1
-    assert metrics["null_placeholders_converted.medication_time_to_culturetime"] == 1
-    assert metrics["null_placeholders_converted.medication_category"] == 1
+    assert metrics["null_placeholders_converted"]["medication_name"] == 1
+    assert metrics["null_placeholders_converted"]["medication_time_to_culturetime"] == 1
+    assert metrics["null_placeholders_converted"]["medication_category"] == 1
 
 
 def test_medication_interval_is_parsed(spark, prior_medication_rows):
