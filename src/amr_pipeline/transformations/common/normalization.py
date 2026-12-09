@@ -14,11 +14,15 @@ def normalize_null_placeholders(
 
     Only string columns are examined. All other values are preserved.
 
+    When preserve_raw=True, original source values are copied into columns
+    prefixed with '_raw_' before normalization.
+
     Returns:
         The normalized DataFrame and counts for columns where placeholders
         were found.
     """
     source_columns = source.columns
+
     string_columns = {
         field.name
         for field in source.schema.fields
@@ -26,14 +30,17 @@ def normalize_null_placeholders(
     }
 
     if preserve_raw:
-        collisions = {
-                         f"_raw_{column}"
-                         for column in source_columns
-                     } & set(source_columns)
+        raw_column_names = {
+            f"_raw_{column}"
+            for column in source_columns
+        }
+
+        collisions = raw_column_names & set(source_columns)
 
         if collisions:
             raise ValueError(
-                f"Raw-column names would collide: {sorted(collisions)}"
+                "Raw-column names would collide with existing source "
+                f"columns: {sorted(collisions)}"
             )
 
     if string_columns:
