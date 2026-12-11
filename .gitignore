@@ -21,6 +21,7 @@ data/source/
 data/bronze/
 data/silver/
 data/gold/
+data/profiling/
 
 # Logs and Spark artifacts
 logs/
