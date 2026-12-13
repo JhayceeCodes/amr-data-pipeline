@@ -1,4 +1,5 @@
-"""Gold dataset transformation for culture susceptibility."""
+
+"""Gold dataset transformation for antimicrobial susceptibility trends."""
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -13,16 +14,16 @@ REQUIRED_COLUMNS = {
 }
 
 
-def transform_culture_susceptibility(
+def transform_antimicrobial_susceptibility_trends(
     silver_df: DataFrame,
 ) -> tuple[DataFrame, dict]:
-    """Build the Gold culture susceptibility dataset."""
+    """Build the Gold antimicrobial susceptibility trends dataset."""
 
     missing_columns = REQUIRED_COLUMNS.difference(silver_df.columns)
 
     if missing_columns:
         raise ValueError(
-            f"Silver cohort is missing required columns: "
+            "Silver cohort is missing required columns: "
             f"{sorted(missing_columns)}"
         )
 
@@ -36,7 +37,7 @@ def transform_culture_susceptibility(
     # Retain only eligible susceptibility observations.
     eligible_df = silver_df.filter(eligibility_condition)
 
-    # Derive temporal attributes.
+    # Derive temporal attributes for trend analysis.
     gold_df = (
         eligible_df
         .withColumn("culture_year", F.year("culture_time"))

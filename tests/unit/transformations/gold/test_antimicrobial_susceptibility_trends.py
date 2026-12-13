@@ -1,13 +1,13 @@
 
-"""Tests for the Gold culture susceptibility transformation."""
+"""Tests for the Gold antimicrobial susceptibility trends transformation."""
 
 from datetime import datetime
 
 import pytest
 from pyspark.sql import types as T
 
-from amr_pipeline.transformations.gold.culture_susceptibility import (
-    transform_culture_susceptibility,
+from amr_pipeline.transformations.gold.antimicrobial_susceptibility_trends import (
+    transform_antimicrobial_susceptibility_trends,
 )
 
 
@@ -95,7 +95,9 @@ def culture_rows():
 def test_transforms_only_eligible_records(spark, culture_rows):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, metrics = transform_culture_susceptibility(source)
+    gold, metrics = transform_antimicrobial_susceptibility_trends(
+        source
+    )
 
     assert gold.count() == 3
     assert metrics == {
@@ -108,7 +110,9 @@ def test_transforms_only_eligible_records(spark, culture_rows):
 def test_derives_temporal_attributes(spark, culture_rows):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, _ = transform_culture_susceptibility(source)
+    gold, _ = transform_antimicrobial_susceptibility_trends(
+        source
+    )
 
     row = gold.filter(
         "organism = 'Escherichia coli'"
@@ -120,16 +124,21 @@ def test_derives_temporal_attributes(spark, culture_rows):
 
 
 def test_preserves_original_susceptibility_observations(
-    spark, culture_rows
+    spark,
+    culture_rows,
 ):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, _ = transform_culture_susceptibility(source)
+    gold, _ = transform_antimicrobial_susceptibility_trends(
+        source
+    )
 
     observations = {
         (row.organism, row.antibiotic, row.susceptibility)
         for row in gold.select(
-            "organism", "antibiotic", "susceptibility"
+            "organism",
+            "antibiotic",
+            "susceptibility",
         ).collect()
     }
 
@@ -141,11 +150,14 @@ def test_preserves_original_susceptibility_observations(
 
 
 def test_null_culture_time_does_not_exclude_eligible_record(
-    spark, culture_rows
+    spark,
+    culture_rows,
 ):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, _ = transform_culture_susceptibility(source)
+    gold, _ = transform_antimicrobial_susceptibility_trends(
+        source
+    )
 
     row = gold.filter(
         "organism = 'Staphylococcus aureus'"
@@ -172,7 +184,9 @@ def test_does_not_deduplicate_repeated_observations(spark):
         SCHEMA,
     )
 
-    gold, metrics = transform_culture_susceptibility(source)
+    gold, metrics = transform_antimicrobial_susceptibility_trends(
+        source
+    )
 
     assert gold.count() == 2
     assert metrics["input_rows"] == 2
@@ -181,15 +195,16 @@ def test_does_not_deduplicate_repeated_observations(spark):
 
 
 def test_missing_required_column_fails(spark, culture_rows):
-    source = spark.createDataFrame(culture_rows, SCHEMA).drop(
-        "susceptibility"
-    )
+    source = spark.createDataFrame(
+        culture_rows,
+        SCHEMA,
+    ).drop("susceptibility")
 
     with pytest.raises(
         ValueError,
         match="missing required columns",
     ):
-        transform_culture_susceptibility(source)
+        transform_antimicrobial_susceptibility_trends(source)
 
 
 @pytest.mark.parametrize(
@@ -203,23 +218,28 @@ def test_missing_required_column_fails(spark, culture_rows):
     ],
 )
 def test_each_required_column_is_enforced(
-    spark, culture_rows, missing_column
+    spark,
+    culture_rows,
+    missing_column,
 ):
-    source = spark.createDataFrame(culture_rows, SCHEMA).drop(
-        missing_column
-    )
+    source = spark.createDataFrame(
+        culture_rows,
+        SCHEMA,
+    ).drop(missing_column)
 
     with pytest.raises(
         ValueError,
         match="missing required columns",
     ):
-        transform_culture_susceptibility(source)
+        transform_antimicrobial_susceptibility_trends(source)
 
 
 def test_empty_input_returns_zero_metrics(spark):
     source = spark.createDataFrame([], SCHEMA)
 
-    gold, metrics = transform_culture_susceptibility(source)
+    gold, metrics = transform_antimicrobial_susceptibility_trends(
+        source
+    )
 
     assert gold.count() == 0
     assert metrics == {
