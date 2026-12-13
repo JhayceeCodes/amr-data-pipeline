@@ -140,7 +140,17 @@ def transform_resistance_history(
         )
     }
 
-    gold_df = transformed_df.drop("_prefix_cleaned_organism")
+    gold_df = transformed_df.drop(
+        "_prefix_cleaned_organism",
+        "organism",
+    )
+
+    gold_df = gold_df.withColumnRenamed(
+        "organism_standardized",
+        "organism",
+    )
+
+
 
     metrics["output_rows"] = metrics["input_rows"]
 
