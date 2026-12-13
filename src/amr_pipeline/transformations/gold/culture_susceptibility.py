@@ -49,8 +49,11 @@ def transform_culture_susceptibility(
     # Calculate metrics in a single aggregation.
     row_counts = silver_df.agg(
         F.count(F.lit(1)).alias("input_rows"),
-        F.sum(
-            F.when(eligibility_condition, 1).otherwise(0)
+        F.coalesce(
+            F.sum(
+                F.when(eligibility_condition, 1).otherwise(0)
+            ),
+            F.lit(0),
         ).alias("eligible_rows"),
     ).first()
 
