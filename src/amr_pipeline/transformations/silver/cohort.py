@@ -8,6 +8,9 @@ from amr_pipeline.transformations.common.casting import (
     try_cast_bigint,
     try_parse_timestamp,
 )
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 from amr_pipeline.transformations.common.metrics import build_row_metrics
 from amr_pipeline.transformations.common.normalization import (
     normalize_null_placeholders,
@@ -49,6 +52,7 @@ DERIVED_COLUMNS = {
 
 def _is_invalid_boolean(column: str) -> Column:
     """Return true when a non-null value is not a supported Boolean flag."""
+
     normalized = F.lower(F.trim(F.col(column)))
 
     return (
@@ -62,14 +66,16 @@ def transform_cohort(
 ) -> tuple[DataFrame, DataFrame, dict]:
     """Transform Bronze culture cohort records into Silver and quarantine.
 
+    Exact full-row duplicates are removed before normalization.
     Exact "Null" placeholders are converted to SQL NULL. Required identifiers,
     the culture timestamp, and the positive-culture flag are validated.
     Invalid required values are quarantined with their original source values
     and rejection reasons.
 
-    Optional fields are retained as NULL when missing. Distinct observations
-    are preserved; this transformation does not deduplicate source records.
+    Optional fields are retained as NULL when missing. Records that differ
+    in any source column are preserved.
     """
+
     # Validate required and mapped source columns.
     missing_required = REQUIRED_COLUMNS - set(source.columns)
 
@@ -87,11 +93,16 @@ def transform_cohort(
             f"{sorted(missing_mapped)}"
         )
 
-    input_rows = source.count()
+    # Remove exact duplicate source records across every original column.
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
+
+    source_columns = list(deduplicated.columns)
 
     # Normalize placeholders while preserving original values for quarantine.
     normalized, placeholder_counts = normalize_null_placeholders(
-        source,
+        deduplicated,
         preserve_raw=True,
     )
 
@@ -113,11 +124,15 @@ def transform_cohort(
         .withColumn(
             DERIVED_COLUMNS["was_positive"],
             F.when(
-                F.lower(F.trim(F.col("was_positive"))).isin("1", "true"),
+                F.lower(F.trim(F.col("was_positive"))).isin(
+                    "1", "true"
+                ),
                 F.lit(True),
             )
             .when(
-                F.lower(F.trim(F.col("was_positive"))).isin("0", "false"),
+                F.lower(F.trim(F.col("was_positive"))).isin(
+                    "0", "false"
+                ),
                 F.lit(False),
             )
             .otherwise(F.lit(None).cast("boolean")),
@@ -145,8 +160,6 @@ def transform_cohort(
         "rejection_reasons",
         build_rejection_reasons(rejection_conditions),
     )
-
-    source_columns = list(source.columns)
 
     quarantine = select_quarantine_rows(
         assessed,
@@ -196,6 +209,7 @@ def transform_cohort(
         input_rows=input_rows,
         output_rows=output_rows,
         quarantined_rows=quarantined_rows,
+        duplicate_rows_removed=duplicate_rows_removed,
         null_placeholders_converted=placeholder_counts,
     )
 

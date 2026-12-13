@@ -7,6 +7,9 @@ from pyspark.sql import functions as F
 from amr_pipeline.transformations.common.casting import (
     try_cast_bigint,
 )
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 from amr_pipeline.transformations.common.metrics import build_row_metrics
 from amr_pipeline.transformations.common.normalization import (
     normalize_null_placeholders,
@@ -40,14 +43,15 @@ def transform_implied_susceptibility(
 ) -> tuple[DataFrame, DataFrame, dict]:
     """Transform Bronze implied susceptibility records into Silver.
 
+    Exact full-row duplicates are removed before normalization.
     Exact "Null" placeholders are normalized to SQL NULL. Source
-    interpretation values are preserved without remapping, and repeated
-    observations are retained.
+    interpretation values are preserved without remapping.
 
     Returns:
         A tuple containing the Silver DataFrame, quarantine DataFrame,
         and transformation metrics.
     """
+
     missing_columns = REQUIRED_COLUMNS - set(source.columns)
 
     if missing_columns:
@@ -56,12 +60,16 @@ def transform_implied_susceptibility(
             f"{sorted(missing_columns)}"
         )
 
-    input_rows = source.count()
-    source_columns = list(source.columns)
+    # Remove exact duplicate source records across every original column.
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
+
+    source_columns = list(deduplicated.columns)
 
     # Normalize placeholders while preserving original values.
     normalized, placeholder_counts = normalize_null_placeholders(
-        source,
+        deduplicated,
         preserve_raw=True,
     )
 
@@ -121,6 +129,7 @@ def transform_implied_susceptibility(
         input_rows=input_rows,
         output_rows=output_rows,
         quarantined_rows=quarantined_rows,
+        duplicate_rows_removed=duplicate_rows_removed,
         null_placeholders_converted=placeholder_counts,
     )
 

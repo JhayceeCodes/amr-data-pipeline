@@ -1,7 +1,12 @@
+
 """Silver transformation for implied susceptibility inference rules."""
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
+
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 
 
 SOURCE_COLUMNS = (
@@ -42,14 +47,13 @@ def transform_susceptibility_rules(
 
     Processing:
         1. Validate the source schema.
-        2. Count input records.
-        3. Remove exact duplicate source rules.
-        4. Count literal Null placeholders.
-        5. Normalize whitespace and missing-value representations.
-        6. Standardize organism and antibiotic names.
-        7. Convert rule expressions to lowercase.
-        8. Quarantine records with missing required fields.
-        9. Return Silver output, quarantine output, and metrics.
+        2. Remove exact duplicate source rules across all source columns.
+        3. Count literal Null placeholders.
+        4. Normalize whitespace and missing-value representations.
+        5. Standardize organism and antibiotic names.
+        6. Convert rule expressions to lowercase.
+        7. Quarantine records with missing required fields.
+        8. Return Silver output, quarantine output, and metrics.
 
     Exact duplicate removal is performed against the original source
     columns before text normalization. Records that become identical
@@ -80,12 +84,12 @@ def transform_susceptibility_rules(
     # Keep a consistent source-column order.
     source = source.select(*SOURCE_COLUMNS)
 
-    input_rows = source.count()
+    # Remove exact duplicate source records across every original column.
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
 
-    deduplicated = source.dropDuplicates(list(SOURCE_COLUMNS))
-
-    deduplicated_rows = deduplicated.count()
-    duplicate_rows_removed = input_rows - deduplicated_rows
+    deduplicated_rows = input_rows - duplicate_rows_removed
 
     placeholder_expressions = [
         F.sum(
@@ -129,6 +133,7 @@ def transform_susceptibility_rules(
         "Organism",
         _normalize_organism("Organism"),
     )
+
     cleaned = cleaned.withColumn(
         "Antibiotic",
         F.initcap(F.lower(F.col("Antibiotic"))),
@@ -165,7 +170,6 @@ def transform_susceptibility_rules(
         F.col("rejection_reasons")
     ) > 0
 
-
     quarantine = assessed.filter(rejected_condition).select(
         *[
             F.col(f"_raw_{column}").alias(column)
@@ -179,7 +183,6 @@ def transform_susceptibility_rules(
         F.col("Antibiotic").alias("antibiotic"),
         F.col("Rule").alias("rule"),
     )
-
 
     output_rows = silver.count()
     quarantined_rows = quarantine.count()

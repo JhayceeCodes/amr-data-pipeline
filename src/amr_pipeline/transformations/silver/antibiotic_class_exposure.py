@@ -9,6 +9,9 @@ from amr_pipeline.transformations.common.casting import (
     try_cast_int,
     try_parse_timestamp,
 )
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 from amr_pipeline.transformations.common.metrics import build_row_metrics
 from amr_pipeline.transformations.common.normalization import (
     normalize_null_placeholders,
@@ -45,13 +48,12 @@ def transform_antibiotic_class_exposure(
 ) -> tuple[DataFrame, DataFrame, dict]:
     """Transform antibiotic class exposure records into Silver.
 
+    Exact full-row duplicates are removed before normalization.
     Exact "Null" placeholders become SQL NULL. Required identifier and
     timestamp failures are quarantined. Optional missing values and invalid
     intervals are retained, with invalid intervals represented as NULL.
-
-    Records are not deduplicated because repeated combinations may represent
-    distinct exposure intervals.
     """
+
     missing_columns = REQUIRED_COLUMNS - set(source.columns)
 
     if missing_columns:
@@ -60,12 +62,16 @@ def transform_antibiotic_class_exposure(
             f"{sorted(missing_columns)}"
         )
 
-    input_rows = source.count()
-    source_columns = list(source.columns)
+    # Remove exact duplicate source records across every original column.
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
+
+    source_columns = list(deduplicated.columns)
 
     # Normalize placeholders while preserving original source values.
     normalized, placeholder_counts = normalize_null_placeholders(
-        source,
+        deduplicated,
         preserve_raw=True,
     )
 
@@ -143,6 +149,7 @@ def transform_antibiotic_class_exposure(
         input_rows=input_rows,
         output_rows=output_rows,
         quarantined_rows=quarantined_rows,
+        duplicate_rows_removed=duplicate_rows_removed,
         null_placeholders_converted=placeholder_counts,
         extra_metrics={
             "invalid_intervals": invalid_intervals,

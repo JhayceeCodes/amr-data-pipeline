@@ -11,6 +11,9 @@ from amr_pipeline.transformations.common.casting import (
     try_cast_int,
     try_parse_timestamp,
 )
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 from amr_pipeline.transformations.common.metrics import build_row_metrics
 from amr_pipeline.transformations.common.normalization import (
     normalize_null_placeholders,
@@ -27,7 +30,9 @@ SOURCE_TO_SILVER = {
     "order_proc_id_coded": "culture_order_id",
     "order_time_jittered_utc": "culture_time",
     "prior_organism": "prior_organism",
-    "prior_infecting_organism_days_to_culutre": "days_since_prior_infection",
+    "prior_infecting_organism_days_to_culutre": (
+        "days_since_prior_infection"
+    ),
 }
 
 REQUIRED_COLUMNS = {
@@ -52,6 +57,7 @@ def transform_prior_infecting_organisms(
     source: DataFrame,
 ) -> tuple[DataFrame, DataFrame, dict[str, Any]]:
     """Transform prior infecting organism records into Silver format."""
+
     missing_required = REQUIRED_COLUMNS - set(source.columns)
 
     if missing_required:
@@ -68,12 +74,16 @@ def transform_prior_infecting_organisms(
             f"{sorted(missing_mapped)}"
         )
 
-    input_rows = source.count()
-    source_columns = source.columns
+    # Remove exact duplicate source records across every original column.
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
+
+    source_columns = deduplicated.columns
     interval_col = "prior_infecting_organism_days_to_culutre"
 
     normalized, placeholder_counts = normalize_null_placeholders(
-        source,
+        deduplicated,
         preserve_raw=True,
     )
 
@@ -162,6 +172,7 @@ def transform_prior_infecting_organisms(
         input_rows=input_rows,
         output_rows=output_rows,
         quarantined_rows=quarantined_rows,
+        duplicate_rows_removed=duplicate_rows_removed,
         null_placeholders_converted=placeholder_counts,
         extra_metrics={
             "invalid_intervals": int(

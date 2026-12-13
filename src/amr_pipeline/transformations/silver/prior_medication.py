@@ -18,6 +18,9 @@ from amr_pipeline.transformations.common.quarantine import (
     build_rejection_reasons,
     select_quarantine_rows,
 )
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 
 
 SOURCE_TO_SILVER = {
@@ -62,14 +65,9 @@ def transform_prior_medication(
             f"{sorted(missing_mapped)}"
         )
 
-    input_rows = source.count()
-
-    # Remove exact duplicate source records.
-    # Every original source column participates in deduplication.
-    deduplicated = source.dropDuplicates(source.columns)
-
-    deduplicated_rows = deduplicated.count()
-    duplicate_rows_removed = input_rows - deduplicated_rows
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
 
     source_columns = deduplicated.columns
 

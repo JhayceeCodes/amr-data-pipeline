@@ -9,6 +9,9 @@ from amr_pipeline.transformations.common.casting import (
     try_cast_int,
     try_parse_timestamp,
 )
+from amr_pipeline.transformations.common.deduplication import (
+    remove_exact_duplicates,
+)
 from amr_pipeline.transformations.common.metrics import build_row_metrics
 from amr_pipeline.transformations.common.normalization import (
     normalize_null_placeholders,
@@ -48,6 +51,7 @@ def transform_antibiotic_subtype_exposure(
 ) -> tuple[DataFrame, DataFrame, dict]:
     """Transform Bronze antibiotic subtype exposures into Silver.
 
+    Exact full-row duplicates are removed before normalization.
     Exact "Null" placeholders become SQL NULL. Required identifiers and
     culture timestamps are validated. Missing and malformed intervals are
     retained as NULL and reported through data-quality metrics.
@@ -56,6 +60,7 @@ def transform_antibiotic_subtype_exposure(
         A tuple containing the Silver DataFrame, quarantine DataFrame,
         and transformation metrics.
     """
+
     missing_columns = REQUIRED_COLUMNS - set(source.columns)
 
     if missing_columns:
@@ -64,11 +69,16 @@ def transform_antibiotic_subtype_exposure(
             f"columns: {sorted(missing_columns)}"
         )
 
-    source_columns = list(source.columns)
+    # Remove exact duplicate source records across every original column.
+    deduplicated, input_rows, duplicate_rows_removed = (
+        remove_exact_duplicates(source)
+    )
+
+    source_columns = list(deduplicated.columns)
 
     # Normalize placeholders while preserving original source values.
     normalized, placeholder_counts = normalize_null_placeholders(
-        source,
+        deduplicated,
         preserve_raw=True,
     )
 
@@ -138,9 +148,9 @@ def transform_antibiotic_subtype_exposure(
 
     silver = assessed.filter(valid_condition).select(*silver_columns)
 
-    # Aggregate row and interval metrics across all assessed records.
+    # Aggregate row and interval metrics across all deduplicated records.
     metric_row = assessed.agg(
-        F.count("*").alias("input_rows"),
+        F.count("*").alias("deduplicated_rows"),
         F.sum(
             F.when(valid_condition, 1).otherwise(0)
         ).alias("output_rows"),
@@ -155,7 +165,6 @@ def transform_antibiotic_subtype_exposure(
         ).alias("negative_intervals"),
     ).first()
 
-    input_rows = int(metric_row["input_rows"] or 0)
     output_rows = int(metric_row["output_rows"] or 0)
     quarantined_rows = int(metric_row["quarantined_rows"] or 0)
 
@@ -163,6 +172,7 @@ def transform_antibiotic_subtype_exposure(
         input_rows=input_rows,
         output_rows=output_rows,
         quarantined_rows=quarantined_rows,
+        duplicate_rows_removed=duplicate_rows_removed,
         null_placeholders_converted=placeholder_counts,
         extra_metrics={
             "invalid_intervals": int(
