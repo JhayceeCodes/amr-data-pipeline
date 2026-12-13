@@ -159,3 +159,64 @@ def test_quarantines_invalid_positive_flag(spark, cohort_rows):
         "invalid_or_missing_was_positive" in row.rejection_reasons
         for row in quarantine.collect()
     )
+
+
+
+def test_removes_full_row_duplicates_but_preserves_distinct_observations(
+    spark,
+    cohort_rows,
+):
+    # JC002 is a valid source record.
+    original = cohort_rows[1]
+
+    # Exact copy: every source column is identical.
+    exact_duplicate = original
+
+    # Same identifiers, but a different susceptibility result.
+    # This must remain a separate observation.
+    distinct_observation = (
+        *original[:9],
+        "Susceptible",
+    )
+
+    rows = [
+        *cohort_rows,
+        exact_duplicate,
+        distinct_observation,
+    ]
+
+    source = spark.createDataFrame(rows, SCHEMA)
+
+    silver, quarantine, metrics = transform_cohort(source)
+
+    # Five input rows: one exact duplicate removed.
+    assert metrics["input_rows"] == 5
+    assert metrics["duplicate_rows_removed"] == 1
+
+    # Three valid observations remain:
+    # JC001, JC002 (Resistant), JC002 (Susceptible).
+    assert silver.count() == 3
+
+    # JC003 remains quarantined.
+    assert quarantine.count() == 1
+
+    # Both distinct susceptibility observations are retained.
+    jc002_observations = (
+        silver
+        .filter("anon_id = 'JC002'")
+        .select("susceptibility")
+        .collect()
+    )
+
+    assert len(jc002_observations) == 2
+    assert {
+        row.susceptibility
+        for row in jc002_observations
+    } == {"Resistant", "Susceptible"}
+
+    # Verify complete row reconciliation.
+    assert metrics["input_rows"] == (
+        metrics["duplicate_rows_removed"]
+        + metrics["output_rows"]
+        + metrics["quarantined_rows"]
+    )
