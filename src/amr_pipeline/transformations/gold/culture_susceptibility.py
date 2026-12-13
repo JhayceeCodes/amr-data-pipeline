@@ -1,3 +1,4 @@
+"""Gold dataset transformation for culture susceptibility."""
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
