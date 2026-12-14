@@ -8,7 +8,7 @@ from pyspark.sql import functions as F
 
 from amr_pipeline.transformations.common.casting import (
     try_cast_bigint,
-    try_cast_double,
+    try_cast_int,
 )
 from amr_pipeline.transformations.common.metrics import build_row_metrics
 from amr_pipeline.transformations.common.normalization import (
@@ -89,7 +89,7 @@ def transform_prior_medication(
         )
         .withColumn(
             "_days_since_prior_medication",
-            try_cast_double("medication_time_to_culturetime"),
+            try_cast_int("medication_time_to_culturetime"),
         )
     )
 
