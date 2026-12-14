@@ -6,8 +6,6 @@ The project uses the **Antibiotic Resistance Microbiology Dataset (ARMD)** to bu
 
 It follows a **Bronze–Silver–Gold medallion architecture**, using PySpark for processing, Parquet for data-lake storage, PostgreSQL as the analytical serving layer, and Apache Superset for visualization.
 
-> **Current status:** Bronze ingestion and all nine Silver transformations are implemented. The initial Gold datasets for antimicrobial susceptibility trends and resistance history are also implemented. Additional Gold datasets, orchestration, warehouse serving, dashboards, and expanded monitoring remain in progress.
-
 ## Why this project?
 
 Antimicrobial resistance (AMR) is a major public health challenge. Studying resistance patterns requires more than querying susceptibility results: microbiology observations must be connected carefully with relevant clinical history, standardized consistently, and validated before they can support analysis.
@@ -205,7 +203,7 @@ Pipeline and system monitoring will be expanded alongside orchestration. Prometh
 Clone the repository and enter the project directory:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/JhayceeCodes/amr-data-pipeline.git
 cd amr-data-pipeline
 uv sync
 ```
