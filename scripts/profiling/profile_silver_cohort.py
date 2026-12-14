@@ -290,7 +290,7 @@ def profile_string_quality(
         # whitespace. These are candidate representation inconsistencies.
         variants = (
             df.select(
-                F.trim(column).alias("normalized_value"),
+                F.lower(F.trim(column)).alias("normalized_value"),
                 column.alias("original_value"),
             )
             .filter(
