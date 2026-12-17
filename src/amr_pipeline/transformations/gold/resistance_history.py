@@ -14,6 +14,17 @@ REQUIRED_COLUMNS = {
     "resistant_time_to_culturetime",
 }
 
+OUTPUT_COLUMNS = [
+    "anon_id",
+    "encounter_id",
+    "culture_order_id",
+    "culture_time",
+    "antibiotic",
+    "resistance_to_culture_days",
+    "organism",
+    "resistance_interval_year_bucket",
+]
+
 ORGANISM_CORRECTIONS = {
     "CHRYSEOMONAS LUTEOLA": "PSEUDOMONAS LUTEOLA",
     "NORCARDIA WALLACEI": "NOCARDIA WALLACEI",
@@ -26,7 +37,9 @@ def transform_resistance_history(
 ) -> tuple[DataFrame, dict[str, int]]:
     """Transform Silver microbial resistance observations into Gold."""
 
+    # Validate the input schema.
     missing_columns = REQUIRED_COLUMNS.difference(silver_df.columns)
+
     if missing_columns:
         raise ValueError(
             "Silver microbial resistance is missing required columns: "
@@ -49,6 +62,7 @@ def transform_resistance_history(
         ]
     )
 
+    # Apply approved organism corrections after prefix removal.
     standardized_organism = F.coalesce(
         correction_map[prefix_cleaned],
         prefix_cleaned,
@@ -72,6 +86,7 @@ def transform_resistance_history(
 
     interval = F.col("resistance_to_culture_days")
 
+    # Classify resistance intervals.
     resistance_interval_bucket = (
         F.when(interval.isNull(), "missing")
         .when(interval < 0, "invalid_negative_interval")
@@ -87,20 +102,25 @@ def transform_resistance_history(
         resistance_interval_bucket,
     )
 
-    # Collect transformation metrics before dropping the helper column.
+    # Define organism comparison expressions.
+    original_organism = F.col("organism")
+    prefix_organism = F.col("_prefix_cleaned_organism")
+    standardized_organism_col = F.col("organism_standardized")
+
+    # Collect transformation metrics.
     metrics_row = transformed_df.agg(
         F.count(F.lit(1)).alias("input_rows"),
 
         F.sum(
             F.when(
-                F.col("organism") != F.col("_prefix_cleaned_organism"),
+                ~original_organism.eqNullSafe(prefix_organism),
                 1,
             ).otherwise(0)
         ).alias("prefix_affected_rows"),
 
         F.sum(
             F.when(
-                F.col("_prefix_cleaned_organism").isin(
+                prefix_organism.isin(
                     *ORGANISM_CORRECTIONS.keys()
                 ),
                 1,
@@ -109,10 +129,25 @@ def transform_resistance_history(
 
         F.sum(
             F.when(
-                F.col("organism") != F.col("organism_standardized"),
+                ~original_organism.eqNullSafe(
+                    standardized_organism_col
+                ),
                 1,
             ).otherwise(0)
         ).alias("standardized_rows"),
+
+        F.sum(
+            F.when(original_organism.isNull(), 1)
+            .otherwise(0)
+        ).alias("null_organism_rows"),
+
+        F.sum(
+            F.when(
+                standardized_organism_col.isNotNull()
+                & (F.trim(standardized_organism_col) == ""),
+                1,
+            ).otherwise(0)
+        ).alias("empty_organism_rows"),
 
         F.sum(
             F.when(interval < 0, 1).otherwise(0)
@@ -134,24 +169,29 @@ def transform_resistance_history(
             "prefix_affected_rows",
             "correction_affected_rows",
             "standardized_rows",
+            "null_organism_rows",
+            "empty_organism_rows",
             "negative_interval_rows",
             "zero_interval_rows",
             "missing_interval_rows",
         )
     }
 
-    gold_df = transformed_df.drop(
-        "_prefix_cleaned_organism",
-        "organism",
+    # Remove helper columns and retain only the approved Gold schema.
+    gold_df = (
+        transformed_df
+        .drop(
+            "_prefix_cleaned_organism",
+            "organism",
+        )
+        .withColumnRenamed(
+            "organism_standardized",
+            "organism",
+        )
+        .select(*OUTPUT_COLUMNS)
     )
 
-    gold_df = gold_df.withColumnRenamed(
-        "organism_standardized",
-        "organism",
-    )
-
-
-
+    # This transformation preserves all source observations.
     metrics["output_rows"] = metrics["input_rows"]
 
     return gold_df, metrics
