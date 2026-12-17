@@ -452,77 +452,211 @@ to calculate resistance prevalence or resistance rates.
 
 ### Purpose
 
-Investigate associations between prior antibiotic exposure and
-antimicrobial resistance in subsequent culture results.
+Investigate associations between prior antibiotic exposure and antimicrobial resistance in subsequent culture results.
 
-This analytical dataset brings together antibiotic exposure context and
-culture outcomes. It must be designed to avoid multiplying culture
-observations when multiple exposure records exist.
+This analytical dataset combines prior medication and antibiotic classification context with culture susceptibility observations. It supports analysis of resistance and susceptibility outcomes across prior antibiotic exposure categories and intervals.
+
+The dataset uses an explicit exposure-culture observation grain. Multiple exposure observations can be associated with multiple culture observations within the same culture order. This relationship is intentional and has been validated against the source datasets.
 
 ### Source datasets
 
--   `silver_culture_cohort`
--   `silver_antibiotic_class_exposure`
--   `silver_antibiotic_subtype_exposure`
--   `silver_prior_medication`
+- `silver_culture_cohort`
+- `silver_antibiotic_class_exposure`
+- `silver_antibiotic_subtype_exposure`
+- `silver_prior_medication`
 
 ### Grain
 
-To be defined after profiling the source relationships and selecting the
-analytical unit. Possible designs include a culture-observation grain
-with independently aggregated exposure attributes, or a
-culture-order/exposure-observation grain for a specific analysis.
+**One row represents a distinct prior medication exposure observation associated with a distinct culture observation within the same patient encounter and culture order.**
 
-The final grain must be explicit before implementation. Do not directly
-join all raw event-level sources on `culture_order_id`.
+The composite linkage key is:
 
-### Potential analytical attributes
+- `anon_id`
+- `encounter_id`
+- `culture_order_id`
 
--   Validated culture and susceptibility outcome attributes.
--   Prior antibiotic class exposure attributes.
--   Prior antibiotic subtype exposure attributes.
--   Prior medication attributes.
--   Exposure interval attributes, where source meaning and units are
-    validated.
--   Match or linkage status for source relationships.
+The exposure observation identity includes:
 
-The final schema must be based on inspected Silver schemas and validated
-relationships.
+- `anon_id`
+- `encounter_id`
+- `culture_order_id`
+- `medication`
+- `med_category`
+- `antibiotic_class`
+- `subtype`
+- `subtype_category`
+- `days_since_prior_medication`
 
-### Transformation and join requirements
+The culture observation identity includes:
 
-1.  Profile each exposure source independently.
-2.  Validate the culture-order identity and relationship between each
-    exposure dataset and the culture cohort.
-3.  Determine whether patient, encounter, culture order, or a composite
-    key is required for linkage.
-4.  Aggregate each one-to-many exposure source independently to the
-    selected analytical grain before combining it with another
-    one-to-many source.
-5.  Preserve class and subtype exposure as distinguishable concepts.
-6.  Apply the documented prior-medication exact-duplicate policy; do not
-    assume that matching medication names alone establish duplication.
-7.  Validate interval meaning, units, and direction before calculating
-    interval-based metrics.
-8.  Measure unmatched and ambiguous relationships.
-9.  Compare row counts before and after joins and investigate unexpected
-    fanout.
-10. Describe findings as associations, not causal effects.
+- `anon_id`
+- `encounter_id`
+- `culture_order_id`
+- `culture_time`
+- `care_setting`
+- `culture_type`
+- `was_positive`
+- `organism`
+- `antibiotic`
+- `susceptibility`
 
-### Proposed analytical metrics
+Consequently, the Gold dataset represents exposure-culture pairs rather than a culture-observation-only dataset.
 
--   Exposure observation counts by antibiotic class.
--   Exposure observation counts by subtype and subtype category.
--   Distinct validated culture orders with recorded exposure.
--   Resistance and susceptibility outcome distributions among eligible
-    linked culture observations.
--   Outcome distributions by exposure class or subtype.
--   Outcome distributions by validated exposure interval categories.
--   Unmatched, matched, and ambiguous exposure-linkage counts.
+A single exposure observation can be associated with multiple culture observations, while a single culture observation can be associated with multiple prior medication exposures.
 
-Every outcome comparison must define the eligible culture population and
-denominator. The presence of a prior medication or exposure record does
-not establish that the exposure caused a subsequent outcome.
+This design intentionally creates multiple rows for the same culture observation when multiple exposure observations are associated with it. Therefore, Gold row counts must not be interpreted as distinct culture observation counts.
+
+### Validated source relationships
+
+The source relationships were profiled independently before implementation.
+
+| Dataset | Total observations |
+|---|---:|
+| `silver_prior_medication` | 5,861,770 |
+| `silver_antibiotic_class_exposure` | 5,402,486 |
+| `silver_antibiotic_subtype_exposure` | 5,402,486 |
+| `silver_culture_cohort` | 2,241,050 |
+
+The exposure datasets were compared using their shared observation identity.
+
+Findings:
+
+- All 5,402,486 positive-interval prior medication observations matched the class and subtype exposure datasets.
+- The remaining 459,284 prior medication observations had zero-day intervals and were absent from the class and subtype exposure datasets.
+- Class and subtype exposure datasets matched exactly, with no multiplicity discrepancies.
+- Each observed subtype mapped to exactly one antibiotic class.
+- Classification was performed at the observation level rather than assuming that medication names independently establish a unique classification.
+
+The zero-day observations were retained in the Gold dataset.
+
+### Transformation and join implementation
+
+The transformation combines the four Silver datasets using the following approach:
+
+1. Prior medication observations provide the base exposure records.
+2. Class and subtype exposure datasets provide antibiotic classification attributes through exact observation-level matching.
+3. The culture cohort is joined using the composite identity of `anon_id`, `encounter_id`, and `culture_order_id`.
+4. Culture observations are associated with their corresponding exposure observations, producing distinct exposure-culture pairs.
+5. Susceptibility eligibility is determined independently of exposure classification.
+
+The classification joins preserve the distinction between antibiotic classes and subtypes. Medication-name-only matching is not used as a substitute for observation-level identity.
+
+The transformation preserves zero-day intervals and categorizes exposure timing as:
+
+- `zero_day_interval`
+- `prior_day_exposure`
+- `negative_interval`
+- `unknown_interval`
+
+The observed source data contained zero-day and positive intervals, with no negative or missing intervals in the profiled prior medication records.
+
+### Join validation and reconciliation
+
+A separate validation compared the expected exposure-culture pair count against the actual Gold output.
+
+Expected pairs were independently calculated for each culture order as:
+
+`Distinct exposure observations × Distinct culture observations`
+
+The expected and actual pair counts were then reconciled at the culture-order level.
+
+**Validation results:**
+
+| Metric | Result |
+|---|---:|
+| Culture orders compared | 575,344 |
+| Expected exposure-culture pairs | 22,374,808 |
+| Actual Gold rows | 22,374,808 |
+| Matching culture orders | 575,344 |
+| Mismatching culture orders | 0 |
+| Orders missing from Gold | 0 |
+| Unexpected Gold orders | 0 |
+| Duplicate exposure-culture pairs | 0 |
+| Unmatched Gold rows | 0 |
+| Total pair-count difference | 0 |
+
+The validation passed for all 575,344 culture orders.
+
+This confirms that the Gold output has the expected join cardinality for the selected source observation identities. It also confirms that every expected pair is represented without duplicate pairs or unexpected output rows.
+
+### Gold dataset metrics
+
+**Output metrics**
+
+| Metric | Value |
+|---|---:|
+| Total Gold rows | 22,374,808 |
+| Distinct exposure observations | 5,861,770 |
+| Distinct culture observations | 1,854,730 |
+| Distinct culture orders | 575,344 |
+| Distinct exposure-culture pairs | 22,374,808 |
+| Duplicate exposure-culture pairs | 0 |
+
+**Exposure-to-culture relationship**
+
+| Metric | Value |
+|---|---:|
+| Average culture observations per exposure | 3.82 |
+| Maximum culture observations per exposure | 75 |
+| Exposures associated with multiple culture observations | 1,145,774 |
+| Average exposure observations per culture observation | 12.06 |
+| Maximum exposure observations per culture observation | 309 |
+| Culture observations associated with multiple exposures | 1,530,774 |
+
+**Exposure timing**
+
+Source prior medication observations:
+
+| Timing | Observations |
+|---|---:|
+| Zero-day interval | 459,284 |
+| Positive interval | 5,402,486 |
+| Negative interval | 0 |
+| Missing interval | 0 |
+| Total | 5,861,770 |
+
+The Gold output preserves zero-day observations rather than excluding them from exposure analysis.
+
+**Susceptibility eligibility**
+
+| Metric | Joined rows |
+|---|---:|
+| Total Gold rows | 22,374,808 |
+| Eligible susceptibility rows | 17,636,135 |
+| Ineligible rows | 4,738,673 |
+| Positive culture rows | 17,673,721 |
+| Eligibility mismatches | 0 |
+
+Eligibility requires a positive culture result and non-null organism, antibiotic, and susceptibility values.
+
+These eligibility figures represent joined exposure-culture rows, not distinct culture observations. They must not be used directly as distinct culture denominators.
+
+### Analytical considerations
+
+The dataset supports the following analyses:
+
+- Exposure observation counts by antibiotic class.
+- Exposure observation counts by subtype and subtype category.
+- Distinct culture orders with recorded prior medication exposure.
+- Resistance and susceptibility distributions by antibiotic class.
+- Resistance and susceptibility distributions by antibiotic subtype.
+- Exposure timing comparisons using validated interval categories.
+- Comparisons across care settings, culture types, organisms, and antibiotics.
+- Assessment of exposure-to-culture linkage coverage.
+
+Every outcome comparison must distinguish between exposure-culture pair counts and distinct culture observation counts.
+
+For culture-level susceptibility rates, use distinct eligible culture observations rather than raw Gold row counts. For exposure-level associations, use the exposure-culture pair grain and explicitly state the analytical denominator.
+
+The presence of a prior medication record does not establish that the medication caused a subsequent resistance outcome. Findings should be described as associations, not causal effects.
+
+### Limitations and interpretation
+
+- Multiple exposure observations may be associated with the same culture observation. This is intentional and must be accounted for in downstream aggregations.
+- The validated join establishes structural consistency and expected pair cardinality, not clinical causality or the clinical appropriateness of every exposure-culture association.
+- Zero-day intervals are retained, but their precise clinical meaning should be interpreted in accordance with the source documentation.
+- Culture collection timestamps are jittered in the source dataset. Temporal analyses must account for this limitation.
+- Susceptibility analyses must exclude observations without complete eligible outcome information and define their denominators explicitly.
 
 ## 4.4 `gold_procedure_susceptibility`
 
