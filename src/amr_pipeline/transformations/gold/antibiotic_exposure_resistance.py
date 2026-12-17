@@ -46,24 +46,14 @@ OUTPUT_COLUMNS = [
     "anon_id",
     "encounter_id",
     "culture_order_id",
-    "medication",
-    "med_category",
-    "antibiotic_class",
-    "subtype",
-    "subtype_category",
+    "prior_medication",
+    "prior_antibiotic_class",
+    "prior_antibiotic_subtype",
     "days_since_prior_medication",
     "exposure_timing",
-    "culture_time",
-    "care_setting",
-    "culture_type",
-    "was_positive",
     "organism",
     "antibiotic",
     "susceptibility",
-    "classification_match_status",
-    "has_classification",
-    "has_culture_observation",
-    "is_eligible_susceptibility_observation",
 ]
 
 
@@ -100,9 +90,8 @@ def _build_classification_reference(
     """
     Build one validated classification record per medication name.
 
-    The reference is derived from the class and subtype Silver datasets.
-    Repeated event observations are collapsed, but conflicting mappings
-    are rejected rather than arbitrarily selected.
+    Repeated observations are collapsed. Conflicting mappings are
+    rejected rather than arbitrarily selected.
     """
     class_profile = (
         class_exposure
@@ -164,7 +153,6 @@ def _build_classification_reference(
         )
     )
 
-    # Both source profiles must be unique by normalized medication name.
     reference = class_profile.join(
         subtype_profile,
         on="_medication_key",
@@ -175,7 +163,7 @@ def _build_classification_reference(
         F.col("_medication_key").isNull()
         | F.col("_class_count").isNull()
         | (F.col("_class_count") != 1)
-        | (F.col("_subtype_count").isNull())
+        | F.col("_subtype_count").isNull()
         | (F.col("_subtype_count") != 1)
         | (F.col("_subtype_category_count") != 1)
         | (F.col("_class_category_count") != 1)
@@ -297,17 +285,18 @@ def transform_antibiotic_exposure_resistance(
     culture_cohort: DataFrame,
 ) -> tuple[DataFrame, dict]:
     """
-    Combine prior medication exposures with classifications and
-    corresponding culture susceptibility observations.
+    Combine prior antibiotic exposures with eligible culture
+    susceptibility observations.
 
     Grain:
-        One prior medication observation paired with one corresponding
-        culture cohort observation.
+        One prior medication observation paired with one eligible
+        culture susceptibility observation.
 
     Prior medication is the base population. Classification and culture
-    observations are attached using left joins. No source observations
-    are deliberately filtered or deduplicated here.
+    observations are attached using left joins. Only eligible
+    susceptibility observations are retained in the final Gold output.
     """
+
     _validate_columns(
         prior_medication,
         PRIOR_MEDICATION_COLUMNS,
@@ -337,7 +326,7 @@ def transform_antibiotic_exposure_resistance(
 
     classification_reference_rows = classification_reference.count()
 
-    # Preserve the full prior medication population.
+    # Count the source prior medication population.
     prior_rows = prior_medication.count()
 
     # Profile source interval categories before joining.
@@ -405,20 +394,23 @@ def transform_antibiotic_exposure_resistance(
         .withColumn("_has_culture_observation", F.lit(True))
     )
 
-    # The culture cohort may contain multiple organism/antibiotic
-    # observations per culture order. Those rows are intentionally retained.
+    # Multiple culture observations per order are intentionally retained.
     joined = enriched.join(
         culture,
         on=JOIN_COLUMNS,
         how="left",
     )
 
-    gold = (
+    # Determine eligibility before selecting the final output columns.
+    eligibility_condition = (
+        (F.col("was_positive") == F.lit(True))
+        & F.col("organism").isNotNull()
+        & F.col("antibiotic").isNotNull()
+        & F.col("susceptibility").isNotNull()
+    )
+
+    candidates = (
         joined
-        .withColumn(
-            "has_classification",
-            F.col("classification_match_status") == "matched",
-        )
         .withColumn(
             "has_culture_observation",
             F.coalesce(
@@ -429,14 +421,10 @@ def transform_antibiotic_exposure_resistance(
         .withColumn(
             "is_eligible_susceptibility_observation",
             F.coalesce(
-                (F.col("was_positive") == F.lit(True))
-                & F.col("organism").isNotNull()
-                & F.col("antibiotic").isNotNull()
-                & F.col("susceptibility").isNotNull(),
+                eligibility_condition,
                 F.lit(False),
             ),
         )
-        .select(*OUTPUT_COLUMNS)
     )
 
     # Validate the exposure-to-culture relationship independently.
@@ -467,25 +455,52 @@ def transform_antibiotic_exposure_resistance(
         .count()
     )
 
-    output_rows = gold.count()
-
+    # Count all joined pairs before applying the eligibility filter.
     matched_pairs = (
-        gold
+        candidates
         .filter(F.col("has_culture_observation"))
         .count()
     )
 
-    unmatched_exposure_output_rows = (
-        gold
+    unmatched_exposure_rows = (
+        candidates
         .filter(~F.col("has_culture_observation"))
         .count()
     )
 
-    eligible_susceptibility_rows = (
-        gold
+    eligible_rows = (
+        candidates
         .filter(F.col("is_eligible_susceptibility_observation"))
         .count()
     )
+
+    ineligible_rows = (
+        candidates
+        .filter(~F.col("is_eligible_susceptibility_observation"))
+        .count()
+    )
+
+    # Publish eligible records only, using the approved Gold schema.
+    gold = (
+        candidates
+        .filter(F.col("is_eligible_susceptibility_observation"))
+        .select(
+            F.col("anon_id"),
+            F.col("encounter_id"),
+            F.col("culture_order_id"),
+            F.col("medication").alias("prior_medication"),
+            F.col("antibiotic_class").alias("prior_antibiotic_class"),
+            F.col("subtype").alias("prior_antibiotic_subtype"),
+            F.col("days_since_prior_medication"),
+            F.col("exposure_timing"),
+            F.col("organism"),
+            F.col("antibiotic"),
+            F.col("susceptibility"),
+        )
+        .select(*OUTPUT_COLUMNS)
+    )
+
+    output_rows = gold.count()
 
     metrics = {
         "prior_medication_input_rows": prior_rows,
@@ -520,10 +535,9 @@ def transform_antibiotic_exposure_resistance(
         "culture_rows_with_exposure": culture_rows_with_exposure,
         "culture_rows_without_exposure": culture_rows_without_exposure,
         "matched_exposure_culture_pairs": matched_pairs,
-        "unmatched_exposure_output_rows": unmatched_exposure_output_rows,
-        "eligible_susceptibility_observation_rows": (
-            eligible_susceptibility_rows
-        ),
+        "unmatched_exposure_output_rows": unmatched_exposure_rows,
+        "eligible_susceptibility_observation_rows": eligible_rows,
+        "ineligible_susceptibility_observation_rows": ineligible_rows,
         "output_rows": output_rows,
     }
 
