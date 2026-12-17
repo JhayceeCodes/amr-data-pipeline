@@ -4,8 +4,8 @@
 from datetime import datetime, timezone
 
 import pytest
-from pyspark.sql import types as T
 from pyspark.sql import functions as F
+from pyspark.sql import types as T
 
 from amr_pipeline.transformations.gold.antibiotic_exposure_resistance import (
     OUTPUT_COLUMNS,
@@ -174,7 +174,37 @@ def exposure_sources(spark):
 
 
 def run_transformation(sources):
+    """Run the Gold transformation with the supplied source DataFrames."""
     return transform_antibiotic_exposure_resistance(*sources)
+
+
+def add_eligible_culture_observation(
+    spark,
+    culture,
+    anon_id,
+    encounter_id,
+    culture_order_id,
+):
+    """Add an eligible culture observation for a test exposure."""
+    observation = spark.createDataFrame(
+        [
+            (
+                anon_id,
+                encounter_id,
+                culture_order_id,
+                CULTURE_TIME,
+                "inpatient",
+                "urine",
+                True,
+                "ESCHERICHIA COLI",
+                "AMPICILLIN",
+                "Resistant",
+            )
+        ],
+        schema=CULTURE_SCHEMA,
+    )
+
+    return culture.unionByName(observation)
 
 
 def test_transformation_outputs_expected_columns(exposure_sources):
@@ -183,16 +213,18 @@ def test_transformation_outputs_expected_columns(exposure_sources):
     assert gold_df.columns == OUTPUT_COLUMNS
 
 
-def test_transformation_preserves_zero_positive_and_missing_intervals(
+def test_transformation_profiles_all_intervals_but_publishes_only_eligible(
     exposure_sources,
 ):
     gold_df, metrics = run_transformation(exposure_sources)
 
+    # All source exposure intervals are profiled.
     assert metrics["zero_interval_rows"] == 1
     assert metrics["positive_interval_rows"] == 5
     assert metrics["negative_interval_rows"] == 1
     assert metrics["missing_interval_rows"] == 1
 
+    # Only eligible culture observations appear in Gold.
     timings = {
         row["anon_id"]: row["exposure_timing"]
         for row in gold_df.select(
@@ -203,8 +235,9 @@ def test_transformation_preserves_zero_positive_and_missing_intervals(
 
     assert timings["P001"] == "prior_day_exposure"
     assert timings["P002"] == "zero_day_interval"
-    assert timings["P003"] == "unknown_interval"
-    assert timings["P004"] == "negative_interval"
+
+    assert "P003" not in timings
+    assert "P004" not in timings
 
 
 def test_zero_interval_observation_is_not_dropped(exposure_sources):
@@ -223,14 +256,11 @@ def test_classification_is_attached_to_matching_medication(exposure_sources):
 
     row = gold_df.filter(gold_df.anon_id == "P001").first()
 
-    assert row["antibiotic_class"] == "Beta Lactam"
-    assert row["subtype"] == "Penicillin"
-    assert row["subtype_category"] == "Beta Lactam"
-    assert row["classification_match_status"] == "matched"
+    assert row["prior_antibiotic_class"] == "Beta Lactam"
+    assert row["prior_antibiotic_subtype"] == "Penicillin"
 
 
 def test_medication_name_matching_ignores_case_and_outer_whitespace(
-    spark,
     exposure_sources,
 ):
     prior, class_df, subtype_df, culture = exposure_sources
@@ -240,16 +270,7 @@ def test_medication_name_matching_ignores_case_and_outer_whitespace(
         F.concat(
             F.lit(" "),
             F.lower(F.col("medication")),
-        ),
-    )
-
-    changed_prior = changed_prior.withColumn(
-        "medication",
-        __import__("pyspark.sql.functions", fromlist=["functions"])
-        .concat(
-            __import__("pyspark.sql.functions", fromlist=["functions"])
-            .lit(" "),
-            changed_prior.medication,
+            F.lit(" "),
         ),
     )
 
@@ -262,41 +283,89 @@ def test_medication_name_matching_ignores_case_and_outer_whitespace(
 
     row = gold_df.filter(gold_df.anon_id == "P001").first()
 
-    assert row["classification_match_status"] == "matched"
-    assert row["antibiotic_class"] == "Beta Lactam"
+    assert row["prior_antibiotic_class"] == "Beta Lactam"
+    assert row["prior_antibiotic_subtype"] == "Penicillin"
 
 
-def test_unmapped_medication_is_retained(exposure_sources):
-    gold_df, metrics = run_transformation(exposure_sources)
+def test_unmapped_medication_is_retained(exposure_sources, spark):
+    prior, class_df, subtype_df, culture = exposure_sources
+
+    culture = add_eligible_culture_observation(
+        spark,
+        culture,
+        "P005",
+        105,
+        1005,
+    )
+
+    gold_df, metrics = transform_antibiotic_exposure_resistance(
+        prior,
+        class_df,
+        subtype_df,
+        culture,
+    )
 
     row = gold_df.filter(gold_df.anon_id == "P005").first()
 
     assert row is not None
-    assert row["classification_match_status"] == "unmapped_medication"
-    assert row["antibiotic_class"] is None
-    assert row["subtype"] is None
+    assert row["prior_antibiotic_class"] is None
+    assert row["prior_antibiotic_subtype"] is None
     assert metrics["classification_reference_unmatched_rows"] == 1
 
 
-def test_missing_medication_name_is_retained(exposure_sources):
-    gold_df, metrics = run_transformation(exposure_sources)
+def test_missing_medication_name_is_retained(exposure_sources, spark):
+    prior, class_df, subtype_df, culture = exposure_sources
+
+    culture = add_eligible_culture_observation(
+        spark,
+        culture,
+        "P006",
+        106,
+        1006,
+    )
+
+    gold_df, metrics = transform_antibiotic_exposure_resistance(
+        prior,
+        class_df,
+        subtype_df,
+        culture,
+    )
 
     row = gold_df.filter(gold_df.anon_id == "P006").first()
 
     assert row is not None
-    assert row["classification_match_status"] == "missing_medication_name"
+    assert row["prior_medication"] is None
+    assert row["prior_antibiotic_class"] is None
+    assert row["prior_antibiotic_subtype"] is None
     assert metrics["classification_missing_medication_name_rows"] == 1
 
 
-def test_category_mismatch_does_not_receive_classification(exposure_sources):
-    gold_df, metrics = run_transformation(exposure_sources)
+def test_category_mismatch_does_not_receive_classification(
+    exposure_sources,
+    spark,
+):
+    prior, class_df, subtype_df, culture = exposure_sources
+
+    culture = add_eligible_culture_observation(
+        spark,
+        culture,
+        "P007",
+        107,
+        1007,
+    )
+
+    gold_df, metrics = transform_antibiotic_exposure_resistance(
+        prior,
+        class_df,
+        subtype_df,
+        culture,
+    )
 
     row = gold_df.filter(gold_df.anon_id == "P007").first()
 
     assert row is not None
-    assert row["classification_match_status"] == "category_mismatch"
-    assert row["antibiotic_class"] is None
-    assert row["subtype"] is None
+    assert row["prior_antibiotic_class"] is None
+    assert row["prior_antibiotic_subtype"] is None
     assert metrics["classification_category_mismatch_rows"] == 1
 
 
@@ -304,7 +373,7 @@ def test_multiple_class_mappings_raise_error(
     spark,
     exposure_sources,
 ):
-    prior, class_df, subtype_df, culture = exposure_sources
+    prior, _, subtype_df, culture = exposure_sources
 
     conflicting_class = spark.createDataFrame(
         [
@@ -333,7 +402,7 @@ def test_multiple_subtype_mappings_raise_error(
     spark,
     exposure_sources,
 ):
-    prior, class_df, subtype_df, culture = exposure_sources
+    prior, class_df, _, culture = exposure_sources
 
     conflicting_subtype = spark.createDataFrame(
         [
@@ -364,7 +433,7 @@ def test_class_and_subtype_categories_must_agree(
     spark,
     exposure_sources,
 ):
-    prior, class_df, subtype_df, culture = exposure_sources
+    prior, class_df, _, culture = exposure_sources
 
     mismatched_subtype = spark.createDataFrame(
         [
@@ -403,7 +472,7 @@ def test_multiple_culture_observations_are_preserved(exposure_sources):
     assert antibiotics == {"AMPICILLIN", "CIPROFLOXACIN"}
 
 
-def test_exposure_without_culture_observation_is_retained(
+def test_exposures_without_culture_observations_are_excluded(
     spark,
     exposure_sources,
 ):
@@ -421,46 +490,35 @@ def test_exposure_without_culture_observation_is_retained(
         empty_culture,
     )
 
-    assert gold_df.count() == prior.count()
-    assert gold_df.filter(
-        ~gold_df.has_culture_observation
-    ).count() == prior.count()
-
+    assert gold_df.count() == 0
     assert metrics["exposure_rows_without_culture"] == prior.count()
+    assert metrics["output_rows"] == 0
 
 
-def test_susceptibility_eligibility_is_explicit(exposure_sources):
-    gold_df, _ = run_transformation(exposure_sources)
+def test_gold_output_contains_only_eligible_susceptibility_observations(
+    exposure_sources,
+):
+    gold_df, metrics = run_transformation(exposure_sources)
 
-    eligible = gold_df.filter(
-        gold_df.is_eligible_susceptibility_observation
-    )
+    assert gold_df.count() == 3
+    assert metrics["eligible_susceptibility_observation_rows"] == 3
+    assert metrics["ineligible_susceptibility_observation_rows"] == 6
 
-    assert eligible.count() == 3
-
-    incomplete_positive = gold_df.filter(
-        (gold_df.anon_id == "P003")
-        & gold_df.has_culture_observation
-    )
-
-    assert incomplete_positive.count() == 1
-    assert not incomplete_positive.first()[
-        "is_eligible_susceptibility_observation"
-    ]
+    assert gold_df.filter(
+        F.col("organism").isNull()
+        | F.col("antibiotic").isNull()
+        | F.col("susceptibility").isNull()
+    ).count() == 0
 
 
-def test_negative_culture_is_not_susceptibility_eligible(exposure_sources):
-    gold_df, _ = run_transformation(exposure_sources)
+def test_negative_culture_is_excluded_from_gold(exposure_sources):
+    gold_df, metrics = run_transformation(exposure_sources)
 
-    negative_culture = gold_df.filter(
-        (gold_df.anon_id == "P004")
-        & gold_df.has_culture_observation
-    )
+    assert gold_df.filter(
+        F.col("anon_id") == "P004"
+    ).count() == 0
 
-    assert negative_culture.count() == 1
-    assert not negative_culture.first()[
-        "is_eligible_susceptibility_observation"
-    ]
+    assert metrics["ineligible_susceptibility_observation_rows"] == 6
 
 
 def test_metrics_report_source_and_output_counts(exposure_sources):
@@ -475,6 +533,9 @@ def test_metrics_report_source_and_output_counts(exposure_sources):
 
     assert metrics["output_rows"] == gold_df.count()
     assert metrics["matched_exposure_culture_pairs"] == 5
+    assert metrics["eligible_susceptibility_observation_rows"] == 3
+    assert metrics["ineligible_susceptibility_observation_rows"] == 6
+    assert metrics["unmatched_exposure_output_rows"] == 4
 
 
 def test_missing_required_columns_raise_clear_error(

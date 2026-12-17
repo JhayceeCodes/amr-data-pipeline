@@ -386,6 +386,8 @@ def test_transform_handles_empty_dataframe(spark):
         "prefix_affected_rows": 0,
         "correction_affected_rows": 0,
         "standardized_rows": 0,
+        "null_organism_rows": 0,
+        "empty_organism_rows": 0,
         "negative_interval_rows": 0,
         "zero_interval_rows": 0,
         "missing_interval_rows": 0,
