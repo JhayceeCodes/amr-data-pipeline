@@ -1,11 +1,14 @@
+
 """Tests for the Silver prior medication transformation."""
 
+import pytest
 from pyspark.sql import functions as F
 from pyspark.sql import types as T
 
 from amr_pipeline.transformations.silver.prior_medication import (
     transform_prior_medication,
 )
+
 
 SCHEMA = T.StructType(
     [
@@ -20,9 +23,6 @@ SCHEMA = T.StructType(
 )
 
 
-import pytest
-
-
 @pytest.fixture
 def prior_medication_rows():
     return [
@@ -33,7 +33,7 @@ def prior_medication_rows():
             "300001",
             "2024-01-15 10:30:00+00:00",
             "Ciprofloxacin",
-            "5.5",
+            "5",
             "Antibiotic",
         ),
         # Same identifiers, different medication
@@ -43,7 +43,7 @@ def prior_medication_rows():
             "300001",
             "2024-01-15 10:30:00+00:00",
             "Amoxicillin",
-            "3.0",
+            "3",
             "Antibiotic",
         ),
         # Exact duplicate of the first record
@@ -53,7 +53,7 @@ def prior_medication_rows():
             "300001",
             "2024-01-15 10:30:00+00:00",
             "Ciprofloxacin",
-            "5.5",
+            "5",
             "Antibiotic",
         ),
         # Missing optional medication name
@@ -63,7 +63,7 @@ def prior_medication_rows():
             "300002",
             "2024-02-10 08:15:00+00:00",
             None,
-            "2.0",
+            "2",
             "Antibiotic",
         ),
         # Missing optional medication category
@@ -73,7 +73,7 @@ def prior_medication_rows():
             "300003",
             "2024-03-20 14:00:00+00:00",
             "Azithromycin",
-            "7.0",
+            "7",
             None,
         ),
         # Missing optional interval
@@ -93,7 +93,7 @@ def prior_medication_rows():
             "300005",
             "2024-05-12 11:45:00+00:00",
             "Metronidazole",
-            "-2.5",
+            "-2",
             "Antibiotic",
         ),
         # Invalid interval
@@ -113,7 +113,7 @@ def prior_medication_rows():
             "300007",
             "2024-07-01 12:00:00+00:00",
             "Gentamicin",
-            "4.0",
+            "4",
             "Antibiotic",
         ),
         # Invalid required encounter identifier
@@ -123,7 +123,7 @@ def prior_medication_rows():
             "300008",
             "2024-08-09 13:30:00+00:00",
             "Vancomycin",
-            "1.5",
+            "1",
             "Antibiotic",
         ),
         # Missing required culture order identifier
@@ -133,7 +133,7 @@ def prior_medication_rows():
             None,
             "2024-09-14 07:45:00+00:00",
             "Meropenem",
-            "6.0",
+            "6",
             "Antibiotic",
         ),
     ]
@@ -150,7 +150,7 @@ def test_exact_duplicate_rows_return_one_copy(spark, prior_medication_rows):
         & (F.col("encounter_id") == 200001)
         & (F.col("culture_order_id") == 300001)
         & (F.col("medication") == "Ciprofloxacin")
-        & (F.col("days_since_prior_medication") == 5.5)
+        & (F.col("days_since_prior_medication") == 5)
         & (F.col("med_category") == "Antibiotic")
     )
 
@@ -206,14 +206,14 @@ def test_missing_optional_fields_are_retained(spark, prior_medication_rows):
 
     silver, quarantine, _ = transform_prior_medication(source)
 
-    # The three records with missing optional fields should remain in Silver.
     assert silver.filter(F.col("anon_id") == "100002").count() == 1
     assert silver.filter(F.col("anon_id") == "100003").count() == 1
     assert silver.filter(F.col("anon_id") == "100004").count() == 1
 
-    # None of these records should be quarantined.
     assert (
-        quarantine.filter(F.col("anon_id").isin("100002", "100003", "100004")).count()
+        quarantine.filter(
+            F.col("anon_id").isin("100002", "100003", "100004")
+        ).count()
         == 0
     )
 
@@ -244,22 +244,28 @@ def test_null_placeholders_are_converted_to_sql_null(spark, prior_medication_row
     assert record["med_category"] is None
 
     assert metrics["null_placeholders_converted"]["medication_name"] == 1
-    assert metrics["null_placeholders_converted"]["medication_time_to_culturetime"] == 1
+    assert (
+        metrics["null_placeholders_converted"][
+            "medication_time_to_culturetime"
+        ]
+        == 1
+    )
     assert metrics["null_placeholders_converted"]["medication_category"] == 1
 
 
 def test_medication_interval_is_parsed(spark, prior_medication_rows):
-    """Test that valid medication intervals are converted to numeric values."""
+    """Test that valid medication intervals are converted to integer values."""
     source = spark.createDataFrame(prior_medication_rows, schema=SCHEMA)
 
     silver, _, _ = transform_prior_medication(source)
 
     record = silver.filter(
-        (F.col("anon_id") == "100001") & (F.col("medication") == "Ciprofloxacin")
+        (F.col("anon_id") == "100001")
+        & (F.col("medication") == "Ciprofloxacin")
     ).first()
 
-    assert record["days_since_prior_medication"] == pytest.approx(5.5)
-    assert isinstance(record["days_since_prior_medication"], float)
+    assert record["days_since_prior_medication"] == 5
+    assert isinstance(record["days_since_prior_medication"], int)
 
 
 def test_negative_medication_intervals_are_retained(spark, prior_medication_rows):
@@ -271,7 +277,8 @@ def test_negative_medication_intervals_are_retained(spark, prior_medication_rows
     record = silver.filter(F.col("anon_id") == "100005").first()
 
     assert record is not None
-    assert record["days_since_prior_medication"] == pytest.approx(-2.5)
+    assert record["days_since_prior_medication"] == -2
+    assert isinstance(record["days_since_prior_medication"], int)
 
     assert quarantine.filter(F.col("anon_id") == "100005").count() == 0
     assert metrics["negative_medication_intervals"] == 1
