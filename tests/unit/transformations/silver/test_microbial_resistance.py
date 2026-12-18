@@ -311,7 +311,7 @@ def test_repeated_observations_with_different_intervals_are_retained(
     assert metrics["output_rows"] == 2
 
 
-def test_identical_records_are_not_deduplicated(
+def test_removes_exact_duplicate_source_records(
     spark,
     source_schema,
     valid_row,
@@ -324,10 +324,11 @@ def test_identical_records_are_not_deduplicated(
 
     silver, quarantine, metrics = transform_microbial_resistance(source)
 
-    assert silver.count() == 2
+    assert silver.count() == 1
     assert quarantine.count() == 0
     assert metrics["input_rows"] == 2
-    assert metrics["output_rows"] == 2
+    assert metrics["duplicate_rows_removed"] == 1
+    assert metrics["output_rows"] == 1
 
 
 def test_row_reconciliation_with_valid_and_invalid_records(

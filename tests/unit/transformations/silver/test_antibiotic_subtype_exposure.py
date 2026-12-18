@@ -121,15 +121,19 @@ def test_preserves_records_with_different_subtype_categories(spark):
     assert {row.subtype_category for row in silver.collect()} == {"CEP12", "CEP13"}
 
 
-def test_does_not_deduplicate_identical_source_records(spark):
+def test_removes_exact_duplicate_source_records(spark):
     record = make_record()
 
-    silver, quarantine, metrics = transform(spark, [record, record])
+    silver, quarantine, metrics = transform(
+        spark,
+        [record, record],
+    )
 
-    assert silver.count() == 2
+    assert silver.count() == 1
     assert quarantine.count() == 0
     assert metrics["input_rows"] == 2
-    assert metrics["output_rows"] == 2
+    assert metrics["duplicate_rows_removed"] == 1
+    assert metrics["output_rows"] == 1
 
 
 @pytest.mark.parametrize(

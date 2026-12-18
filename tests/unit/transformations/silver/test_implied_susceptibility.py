@@ -297,7 +297,7 @@ def test_conflicting_observations_are_retained(spark):
     assert metrics["output_rows"] == 2
 
 
-def test_identical_rows_are_not_deduplicated(spark):
+def test_removes_exact_duplicate_source_records(spark):
     row = valid_row()
     source = make_source(spark, [row, row])
 
@@ -305,10 +305,11 @@ def test_identical_rows_are_not_deduplicated(spark):
         source
     )
 
-    assert silver.count() == 2
+    assert silver.count() == 1
     assert quarantine.count() == 0
     assert metrics["input_rows"] == 2
-    assert metrics["output_rows"] == 2
+    assert metrics["duplicate_rows_removed"] == 1
+    assert metrics["output_rows"] == 1
 
 
 def test_missing_source_column_raises_value_error(spark):
