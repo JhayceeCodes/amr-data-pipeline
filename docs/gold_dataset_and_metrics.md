@@ -112,7 +112,7 @@ than reintroducing source CSV naming inconsistencies.
 | `gold_resistance_history`                  | Historical resistance                    | One retained source resistance-history observation                                                    | Implemented |
 | `gold_antibiotic_exposure_resistance`      | Prior antibiotic exposure and resistance | One prior medication exposure observation paired with one eligible culture susceptibility observation | Implemented |
 | `gold_procedure_susceptibility`            | Prior procedures and susceptibility      | One prior procedure observation paired with one eligible culture susceptibility observation           | Implemented |
-| `gold_prior_infection_resistance`          | Prior infection history and resistance   | To be finalized from validated profiling                                                              | Proposed    |
+| `gold_prior_infection_resistance`          | Prior infection history and resistance   | One prior infection observation paired with one eligible culture susceptibility observation           | Implemented |
 | `gold_susceptibility_comparison`           | Observed versus implied susceptibility   | Validated matched or retained cohort observation, with match status                                   | Proposed    |
 
 The first three datasets have been implemented. The susceptibility
