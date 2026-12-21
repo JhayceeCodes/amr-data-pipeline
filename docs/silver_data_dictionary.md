@@ -278,18 +278,32 @@ For text fields, distinguish actual nulls, empty strings, whitespace-only values
 
 ## 8. Gold layer relationship
 
-Gold consumes the Silver datasets and produces analytical outputs. The current agreed inventory is:
+Gold consumes selected Silver datasets and produces analytical outputs.
+The current Gold layer contains five implemented datasets:
 
 | Gold dataset | Purpose | Status |
 |---|---|---|
 | `gold_antimicrobial_susceptibility_trends` | Culture susceptibility observations for trend analysis | Implemented |
 | `gold_resistance_history` | Historical microbial resistance observations | Implemented |
-| `gold_antibiotic_exposure_resistance` | Prior antibiotic exposure and resistance associations | Planned |
-| `gold_procedure_susceptibility` | Prior procedures and susceptibility outcomes | Planned |
-| `gold_prior_infection_resistance` | Prior infection history and subsequent resistance | Planned |
-| `gold_susceptibility_comparison` | Comparison of observed and implied susceptibility | Planned |
+| `gold_antibiotic_exposure_resistance` | Prior antibiotic exposure and resistance associations | Implemented |
+| `gold_procedure_susceptibility` | Prior procedures and susceptibility outcomes | Implemented |
+| `gold_prior_infection_resistance` | Prior infection history and subsequent resistance | Implemented |
 
-Every Gold dataset must define its own grain, eligibility rules, join strategy, metric numerator and denominator, and exclusions. Counts of observations must not be presented as rates without a defensible denominator. Descriptive associations must not be interpreted as causal effects.
+The observed-versus-implied susceptibility comparison was considered
+during Gold design but is currently deferred. The
+`silver_implied_susceptibility` and `silver_susceptibility_rules`
+datasets remain part of the Silver layer for potential future use; their
+retention does not mean they are currently consumed by a Gold
+transformation.
+
+Every Gold dataset defines its own grain, eligibility rules, join
+strategy, metric numerator and denominator, and exclusions. Counts of
+observations must not be presented as rates without a defensible
+denominator. Descriptive associations must not be interpreted as causal
+effects.
+
+Refer to the Gold dataset and metrics specification for the current
+transformation details, run metrics, and validation requirements.
 
 ## 9. Maintenance
 

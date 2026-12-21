@@ -9,24 +9,25 @@ The Gold layer consumes standardized Silver datasets and produces
 analysis-ready datasets for querying, reporting, and visualization using
 PostgreSQL and Apache Superset.
 
-The current Gold roadmap focuses on six analytical areas:
+The current Gold layer contains five implemented analytical datasets:
 
 1.  Antimicrobial susceptibility trends.
 2.  Historical microbial resistance patterns.
 3.  Prior antibiotic exposure and subsequent resistance.
 4.  Prior clinical procedures and susceptibility outcomes.
 5.  Prior infection history and subsequent resistance.
-6.  Agreement between observed and implied susceptibility.
+
 
 The Gold layer must preserve the meaning and grain of source
 observations, define metric denominators explicitly, prevent unintended
 row multiplication during joins, and document limitations that affect
 interpretation.
 
-This document distinguishes implemented transformations from proposed
-analytical datasets. Proposed joins, metrics, and relationships must not
-be treated as validated until the relevant profiling and tests have been
-completed.
+This document describes the five implemented Gold transformations,
+their current output grains, schemas, metrics, and validation requirements.
+The deferred susceptibility-comparison objective is documented separately
+so that its investigation and rationale remain traceable without presenting
+it as an active implementation.
 
 ## 2. Architecture and conventions
 
@@ -86,19 +87,26 @@ analytical querying.
 
 ### 2.3 Source datasets
 
-Gold transformations consume the following Silver datasets:
+The five current Gold transformations consume the following Silver
+datasets:
 
-| Silver dataset                       | Intended analytical use                                    |
-|:-------------------------------------|:-----------------------------------------------------------|
-| `silver_culture_cohort`              | Observed culture and susceptibility analysis               |
-| `silver_implied_susceptibility`      | Source-provided implied susceptibility                     |
-| `silver_susceptibility_rules`        | Reference information about susceptibility inference rules |
-| `silver_microbial_resistance`        | Historical resistance observations                         |
-| `silver_antibiotic_class_exposure`   | Prior antibiotic class exposure                            |
-| `silver_antibiotic_subtype_exposure` | Prior antibiotic subtype exposure                          |
-| `silver_prior_medication`            | Prior medication history                                   |
-| `silver_prior_infecting_organism`    | Prior infection history                                    |
-| `silver_prior_procedure`             | Prior procedure history                                    |
+| Silver dataset                       | Current analytical use                         |
+|:-------------------------------------|:------------------------------------------------|
+| `silver_culture_cohort`              | Observed culture and susceptibility analysis    |
+| `silver_microbial_resistance`        | Historical resistance observations             |
+| `silver_antibiotic_class_exposure`   | Prior antibiotic class exposure                 |
+| `silver_antibiotic_subtype_exposure` | Prior antibiotic subtype exposure               |
+| `silver_prior_medication`            | Prior medication history                        |
+| `silver_prior_infecting_organism`    | Prior infection history                         |
+| `silver_prior_procedure`             | Prior procedure history                         |
+
+The following Silver datasets are retained but are not consumed by the
+current five Gold transformations:
+
+| Silver dataset | Retained purpose |
+|:---|:---|
+| `silver_implied_susceptibility` | Source-provided observed and implied susceptibility values for possible future comparison |
+| `silver_susceptibility_rules` | Source reference rules associated with susceptibility inference |
 
 The Silver data dictionary defines the expected source columns and
 standardized names. Gold transformations must use those names rather
@@ -106,26 +114,27 @@ than reintroducing source CSV naming inconsistencies.
 
 ## 3. Gold dataset inventory
 
-| Gold dataset                               | Analytical area                          | Intended grain                                                                                        | Status      |
-|:-------------------------------------------|:-----------------------------------------|:------------------------------------------------------------------------------------------------------|:------------|
-| `gold_antimicrobial_susceptibility_trends` | Susceptibility trends                    | One eligible cohort susceptibility observation                                                        | Implemented |
-| `gold_resistance_history`                  | Historical resistance                    | One retained source resistance-history observation                                                    | Implemented |
-| `gold_antibiotic_exposure_resistance`      | Prior antibiotic exposure and resistance | One prior medication exposure observation paired with one eligible culture susceptibility observation | Implemented |
-| `gold_procedure_susceptibility`            | Prior procedures and susceptibility      | One prior procedure observation paired with one eligible culture susceptibility observation           | Implemented |
-| `gold_prior_infection_resistance`          | Prior infection history and resistance   | One prior infection observation paired with one eligible culture susceptibility observation           | Implemented |
-| `gold_susceptibility_comparison`           | Observed versus implied susceptibility   | Validated matched or retained cohort observation, with match status                                   | Proposed    |
+| Gold dataset                               | Analytical area                          | Implemented grain                                                                                        | Status      |
+|:-------------------------------------------|:-----------------------------------------|:---------------------------------------------------------------------------------------------------------|:------------|
+| `gold_antimicrobial_susceptibility_trends` | Susceptibility trends                    | One eligible cohort susceptibility observation                                                          | Implemented |
+| `gold_resistance_history`                  | Historical resistance                    | One retained source resistance-history observation                                                      | Implemented |
+| `gold_antibiotic_exposure_resistance`      | Prior antibiotic exposure and resistance | One prior medication exposure observation paired with one eligible culture susceptibility observation   | Implemented |
+| `gold_procedure_susceptibility`            | Prior procedures and susceptibility      | One prior procedure observation paired with one eligible culture susceptibility observation             | Implemented |
+| `gold_prior_infection_resistance`          | Prior infection history and resistance   | One prior infection observation paired with one eligible culture susceptibility observation             | Implemented |
 
-The first three datasets have been implemented. The susceptibility
-trends and resistance-history datasets preserve their respective source
-observation grains. The antibiotic exposure-resistance dataset uses an
-exposure-culture pair grain and publishes only eligible susceptibility
-observations. The remaining three datasets are proposed analytical
-datasets whose final grain, joins, and metric definitions must be
-established before implementation.
+All five datasets have implemented transformations, runner scripts, and
+passing unit tests. The first two preserve their respective source
+observation grains. The other three use explicit exposure-culture,
+procedure-culture, and prior-infection-culture pair grains. Their row
+counts therefore represent pairs, not distinct patients or culture
+observations.
 
 The inventory does not prescribe a separate culture-history summary
 dataset. Aggregations may be created later when a specific analytical or
 serving requirement justifies them.
+
+The observed-versus-implied susceptibility comparison is not part of the
+current Gold inventory. Its investigation is retained in Section 4.6.
 
 ### 3.1 Implemented transformation locations
 
@@ -134,6 +143,8 @@ serving requirement justifies them.
 | `gold_antimicrobial_susceptibility_trends` | `src/amr_pipeline/transformations/gold/antimicrobial_susceptibility_trends.py` | `scripts/transformations/transform_gold_antimicrobial_susceptibility_trends.py` |
 | `gold_resistance_history`                  | `src/amr_pipeline/transformations/gold/resistance_history.py`                  | `scripts/transformations/transform_gold_resistance_history.py`                  |
 | `gold_antibiotic_exposure_resistance`      | `src/amr_pipeline/transformations/gold/antibiotic_exposure_resistance.py`      | `scripts/transformations/transform_gold_antibiotic_exposure_resistance.py`      |
+| `gold_procedure_susceptibility`            | `src/amr_pipeline/transformations/gold/procedure_susceptibility.py`            | `scripts/transformations/transform_gold_procedure_susceptibility.py`            |
+| `gold_prior_infection_resistance`          | `src/amr_pipeline/transformations/gold/prior_infection_resistance.py`          | `scripts/transformations/transform_gold_prior_infection_resistance.py`          |
 
 ## 4. Gold dataset specifications
 
@@ -612,229 +623,229 @@ culture orders, encounters, and patients where appropriate.
 ### Purpose
 
 Investigate associations between prior clinical procedures and
-susceptibility outcomes in subsequent culture observations.
+susceptibility outcomes in eligible culture observations.
+
+The transformation is descriptive and observational. It does not
+establish that a procedure caused a susceptibility outcome.
 
 ### Source datasets
 
 - `silver_culture_cohort`
 - `silver_prior_procedure`
 
-### Grain
+### Implemented grain
 
-To be defined after profiling the relationship between procedure
-observations and culture observations. The design may use a
-culture-observation grain with independently aggregated procedure
-attributes or another explicitly justified grain.
+**One prior procedure observation paired with one eligible culture
+susceptibility observation within the same patient, encounter, and
+culture order.**
 
-### Potential analytical attributes
+The linkage uses `anon_id`, `encounter_id`, and `culture_order_id`.
+Multiple procedures and multiple susceptibility observations can occur
+within one order. The resulting pair structure is intentional.
 
-- Validated culture and susceptibility outcome attributes.
-- Prior procedure descriptions or standardized procedure categories, if
-  supported by the source.
-- Procedure observation counts.
-- Validated procedure-to-culture interval attributes.
-- Linkage status where relationships are incomplete or ambiguous.
+The transformation uses an inner join. Only matched procedure-culture
+pairs are published. Eligible culture observations without a matching
+procedure remain represented in transformation metrics, not in the Gold
+output.
 
-### Transformation and join requirements
+### Implemented schema
 
-1.  Profile procedure observations and candidate culture-order
-    relationships.
-2.  Validate the join key and cardinality.
-3.  Determine whether procedure records need to be aggregated before
-    joining to culture observations.
-4.  Preserve distinct procedure observations unless an evidence-based
-    exact-duplicate policy applies.
-5.  Validate interval meaning, units, and direction before deriving
-    interval categories.
-6.  Measure unmatched and ambiguous relationships.
-7.  Prevent unintended many-to-many row multiplication.
-8.  Describe results as associations, not causal effects.
+| Column                         | Type    | Description                                           |
+|:-------------------------------|:--------|:------------------------------------------------------|
+| `anon_id`                      | string  | De-identified patient identifier                      |
+| `encounter_id`                 | long    | Patient encounter identifier                          |
+| `culture_order_id`             | long    | Source culture order identifier                       |
+| `procedure_name`               | string  | Standardized prior procedure name                     |
+| `days_since_prior_procedure`   | integer | Source interval associated with the prior procedure  |
+| `organism`                     | string  | Organism reported in the eligible culture observation |
+| `antibiotic`                   | string  | Antibiotic tested in the current culture observation  |
+| `susceptibility`               | string  | Observed susceptibility interpretation                |
+| `culture_type`                 | string  | Culture type                                           |
+| `care_setting`                 | string  | Source care-setting value                              |
 
-### Proposed analytical metrics
+`culture_time` and `was_positive` are used for eligibility and processing
+but are not included in the output schema. Culture eligibility requires
+`was_positive = true` and non-null `organism`, `antibiotic`, and
+`susceptibility`.
 
-- Prior procedure observation counts.
-- Distinct validated culture orders with linked procedure records.
-- Susceptibility outcome distribution by procedure or validated
-  procedure category.
-- Outcome distribution by procedure-to-culture interval, where
-  interpretable.
-- Matched, unmatched, and ambiguous linkage counts.
+The transformation standardizes the known procedure labels
+`mechvent` to `mechanical_ventilation` and `cvc` to
+`central_venous_catheter`. Other procedure labels are lowercased and
+trimmed.
 
-The denominator for each outcome distribution must be explicitly
-defined. A recorded procedure association does not establish that a
-procedure caused a susceptibility outcome.
+### Implemented relationship and validation metrics
+
+The transformation reports source row counts, distinct procedure order
+keys, eligible and ineligible culture susceptibility observations,
+eligible culture observations with and without procedures, matched
+procedure-culture pairs, expected output rows, actual output rows, and
+reconciliation results.
+
+The successful run recorded:
+
+| Metric | Result |
+|:--|--:|
+| Cohort input rows | 2,241,050 |
+| Procedure input rows | 1,664,615 |
+| Distinct procedure order keys | 251,759 |
+| Eligible susceptibility observations | 1,606,582 |
+| Ineligible susceptibility observations | 634,468 |
+| Eligible culture observations with procedures | 595,027 |
+| Eligible culture observations without procedures | 1,011,555 |
+| Matched procedure-culture pairs | 3,686,872 |
+| Persisted Gold rows | 3,686,872 |
+| Reconciliation and persistence validation | Passed |
+
+Run identifier: `82efb5eb-dbf8-4a5a-b81b-8c7802984b0a`
+
+The metrics above are specific to the recorded source snapshot and run.
+
+### Analytical considerations and limitations
+
+- Gold row counts represent procedure-culture pairs, not distinct
+  procedures, culture observations, orders, or patients.
+- The inner join excludes eligible culture observations without a
+  matching procedure from the output. Use the relationship metrics when
+  describing linkage coverage.
+- The interval is retained in days; do not infer more precise clinical
+  timing than the source supports.
+- Repeated pairs are not independent patient-level observations.
+- Results describe associations and must not be interpreted as causal
+  effects.
 
 ## 4.5 `gold_prior_infection_resistance`
 
 ### Purpose
 
-Investigate whether prior infection history is associated with
-resistance observations in subsequent cultures.
+Investigate relationships between prior infection history and subsequent
+eligible culture susceptibility observations.
+
+Prior organisms and organisms identified in the current culture remain
+separate attributes.
 
 ### Source datasets
 
 - `silver_culture_cohort`
 - `silver_prior_infecting_organism`
 
-### Grain
+### Implemented grain
 
-To be defined after profiling the relationship between prior-infection
-observations and culture observations. Prior organisms and current
-culture organisms must remain distinct attributes.
+**One prior-infection observation paired with one eligible culture
+susceptibility observation within the same patient, encounter, and
+culture order.**
 
-### Potential analytical attributes
+The linkage uses `anon_id`, `encounter_id`, and `culture_order_id`.
+Repeated prior-infection observations and multiple susceptibility
+observations within an order are preserved at this pair grain.
 
-- Validated current culture and resistance or susceptibility outcome
-  attributes.
-- Prior infecting organism.
-- Prior-infection observation count.
-- Validated prior-infection-to-culture interval attributes.
-- Linkage status.
+Only matched prior-infection/culture pairs are published. Prior-infection
+observations without an eligible culture and eligible culture observations
+without a prior-infection match are accounted for in metrics rather than
+published as unmatched output rows.
 
-### Transformation and join requirements
+### Implemented schema
 
-1.  Profile prior-infection observations and their relationship to
-    culture orders, encounters, and patients.
-2.  Validate the join key and cardinality.
-3.  Keep prior organism identity separate from the organism identified
-    in the subsequent culture.
-4.  Preserve distinct prior-infection observations unless an
-    evidence-based exact-duplicate policy applies.
-5.  Validate interval meaning, units, and direction before deriving
-    temporal categories.
-6.  Measure unmatched and ambiguous relationships.
-7.  Aggregate prior-infection observations to the selected analytical
-    grain before joining to culture outcomes when required.
-8.  Prevent unintended many-to-many row multiplication.
-9.  Describe findings as associations, not causal effects.
+| Column                         | Type    | Description                                            |
+|:-------------------------------|:--------|:-------------------------------------------------------|
+| `anon_id`                      | string  | De-identified patient identifier                       |
+| `encounter_id`                 | long    | Patient encounter identifier                           |
+| `culture_order_id`             | long    | Source culture order identifier                        |
+| `prior_organism`               | string  | Previously recorded infecting organism                 |
+| `days_since_prior_infection`   | integer | Source interval associated with the prior infection   |
+| `organism`                     | string  | Organism reported in the current eligible culture      |
+| `antibiotic`                   | string  | Antibiotic tested in the current culture observation   |
+| `susceptibility`               | string  | Observed susceptibility interpretation                 |
+| `culture_type`                 | string  | Culture type                                            |
+| `care_setting`                 | string  | Source care-setting value                               |
 
-### Proposed analytical metrics
+Culture eligibility requires `was_positive = true` and non-null
+`organism`, `antibiotic`, and `susceptibility`. `culture_time` and
+`was_positive` are not included in the final output schema.
 
-- Prior-infection observation counts by prior organism.
-- Distinct validated culture orders with prior-infection records.
-- Subsequent resistance or susceptibility outcome distributions by prior
-  organism.
-- Outcome distributions by validated prior-infection interval
-  categories.
-- Matched, unmatched, and ambiguous linkage counts.
+### Implemented relationship and validation metrics
 
-The prior organism is historical context; it must not be substituted for
-the organism identified in the current culture.
+The transformation reports source row counts, eligible and ineligible
+culture observations, prior-infection observations with and without an
+eligible culture, eligible culture observations with and without prior
+infection, expected output rows, actual output rows, and reconciliation
+results.
 
-## 4.6 `gold_susceptibility_comparison`
+The successful run recorded:
 
-### Purpose
+| Metric | Result |
+|:--|--:|
+| Prior-infection input rows | 1,083,739 |
+| Cohort input rows | 2,241,050 |
+| Eligible susceptibility observations | 1,606,582 |
+| Ineligible susceptibility observations | 634,468 |
+| Prior-infection observations with eligible culture | 360,850 |
+| Prior-infection observations without eligible culture | 722,889 |
+| Eligible culture observations with prior infection | 806,803 |
+| Eligible culture observations without prior infection | 799,779 |
+| Matched prior-infection-culture pairs | 5,775,449 |
+| Persisted Gold rows | 5,775,449 |
+| Reconciliation and persistence validation | Passed |
 
-Compare observed susceptibility interpretations with source-provided
-implied susceptibility and investigate agreement between the two.
+Run identifier: `e134ac7e-de7f-4c6d-8685-8ef6407f0fdd`
 
-This dataset addresses a different analytical objective from
-`gold_antimicrobial_susceptibility_trends`. The trends dataset prepares
-observed susceptibility records for temporal analysis; the comparison
-dataset evaluates the relationship between observed and implied
-susceptibility.
+The metrics above are specific to the recorded source snapshot and run.
 
-### Source datasets
+### Analytical considerations and limitations
 
-- `silver_culture_cohort`
+- `prior_organism` describes historical infection context; it must not
+  be substituted for the organism identified in the current culture.
+- Gold row counts represent prior-infection-culture pairs, not distinct
+  patients, orders, or culture observations.
+- The inner join means unmatched prior-infection observations and
+  eligible cultures without prior infection are not present in the Gold
+  output. Their counts remain available in the transformation metrics.
+- Repeated pairs are not independent patient-level observations.
+- Findings are observational associations, not evidence of causation.
+
+## 4.6 Deferred objective: observed versus implied susceptibility
+
+A sixth Gold dataset, `gold_susceptibility_comparison`, was considered
+for comparing observed susceptibility interpretations with the
+source-provided `implied_susceptibility` values. This objective is
+currently **deferred and is not part of the five implemented Gold
+datasets**.
+
+The investigation identified material limitations in the source
+relationships:
+
+- The implied-susceptibility source does not have a simple one-to-one
+  relationship with cohort observations at the candidate
+  organism-antibiotic observation grain.
+- Matching by patient, encounter, and culture order alone creates
+  substantial join fanout.
+- Matching by patient, encounter, culture order, organism, and antibiotic
+  still produces candidate multiplicity and unmatched observations.
+- The susceptibility-rules reference contains 49 rows but only 48
+  distinct organism-antibiotic keys. The `Acinetobacter` /
+  `Meropenem` combination has two different rule values.
+- Exact organism-antibiotic key matching between the rules reference and
+  the cohort or implied-susceptibility dataset produced no matches.
+  Diagnostic `lower(trim())` matching produced only limited coverage.
+
+These findings do not establish that the source data is unusable. They
+do mean that a defensible matching and rule-interpretation strategy has
+not been established. Implementing a Gold comparison now would risk
+introducing arbitrary matches or unsupported inference logic.
+
+The following Silver datasets are intentionally retained for possible
+future investigation:
+
 - `silver_implied_susceptibility`
-- `silver_susceptibility_rules`, where required to interpret or validate
-  the source rule relationship
+- `silver_susceptibility_rules`
 
-### Grain
+Their schemas and source meanings remain documented in the Silver data
+dictionary. Retaining them does not imply that they are currently used
+by a Gold transformation.
 
-To be finalized after matching and cardinality profiling.
-
-The cohort observation should remain identifiable even when no
-implied-susceptibility match exists. A comparison output must not
-arbitrarily select one candidate when multiple possible implied records
-exist.
-
-### Potential analytical attributes
-
-- Cohort identifiers and culture attributes.
-- Organism and antibiotic.
-- Observed susceptibility.
-- Implied susceptibility.
-- Rule reference or rule attributes, where appropriate.
-- Match status.
-- Eligibility indicators for agreement calculations.
-
-These are proposed Gold attributes, not necessarily existing Silver
-columns.
-
-### Proposed match-status values
-
-| Value           | Meaning                                                          |
-|:----------------|:-----------------------------------------------------------------|
-| `matched`       | A unique, validated implied-susceptibility match was established |
-| `unmatched`     | No corresponding implied-susceptibility observation was found    |
-| `ambiguous`     | Multiple possible matches remain                                 |
-| `not_evaluated` | Matching was not attempted or could not be evaluated             |
-
-These values describe the pipeline’s matching outcome, not a clinical
-interpretation.
-
-### Transformation and join requirements
-
-1.  Profile the cohort, implied-susceptibility, and rules datasets
-    independently.
-2.  Validate the relationship between observed and implied records
-    before joining.
-3.  Do not assume `culture_order_id` alone uniquely identifies a result.
-4.  Do not assume `culture_order_id` + `organism` + `antibiotic`
-    uniquely identifies an observation.
-5.  Determine whether additional fields or a validated composite
-    relationship are required.
-6.  Preserve observed and implied values in separate columns.
-7.  Retain unmatched cohort observations and label their match status.
-8.  Do not arbitrarily select one implied record when multiple
-    candidates exist.
-9.  Measure unmatched and ambiguous records.
-10. Normalize susceptibility labels for comparison only under an
-    explicit, documented policy.
-11. Use the rules dataset only according to its validated relationship
-    and documented meaning.
-
-### Proposed metrics
-
-#### A. Match coverage
-
-Report the number and percentage of cohort observations that are
-matched, unmatched, ambiguous, and not evaluated.
-
-The denominator must be the explicitly defined cohort population
-submitted for matching.
-
-#### B. Observed susceptibility distribution
-
-Report counts by observed susceptibility category, with the eligible
-observation denominator stated.
-
-#### C. Implied susceptibility distribution
-
-Report counts by implied susceptibility category using only records
-eligible under the documented implied-susceptibility rules.
-
-#### D. Observed/implied agreement
-
-Agreement may be calculated only for records with a validated,
-unambiguous match and two interpretable susceptibility values.
-
-``` text
-agreement_percentage =
-    matched observations with equal normalized interpretations
-    / matched observations with two interpretable interpretations
-    * 100
-```
-
-Report the eligible pair count alongside the percentage.
-
-### Important interpretation limitation
-
-Agreement measures consistency between two recorded or derived
-interpretations in the matched data. It does not independently establish
-clinical correctness.
+Reconsider this objective only when a validated matching strategy,
+ambiguity policy, and interpretation of the source rules can be
+established. Until then, do not publish observed-versus-implied agreement
+metrics or treat the rules reference as a comprehensive mapping.
 
 ## 5. Metric definitions and denominator policy
 
@@ -1017,8 +1028,6 @@ accidentally or be treated as a simple record match.
   analytical grain.
 - `gold_prior_infection_resistance` uses its approved, documented
   analytical grain.
-- `gold_susceptibility_comparison` documents its matching grain and
-  retains unmatched or ambiguous statuses as designed.
 
 ### 7.3 Reconciliation checks
 
@@ -1049,8 +1058,7 @@ For analytical datasets involving joins:
 - Distinct-order counts use the validated order key.
 - Resistance-history observation counts are not presented as resistance
   rates.
-- Observed and implied susceptibility remain distinguishable.
-- Agreement calculations include only eligible, uniquely matched pairs.
+- Observed and implied susceptibility remain distinguishable in Silver.
 - Exact duplicate removals reconcile with input and output counts.
 
 ### 7.5 Run traceability
@@ -1170,91 +1178,71 @@ observational questions.
 - What are the outcome patterns across validated prior-infection
   intervals?
 
-### Observed versus implied susceptibility
-
-- How many cohort observations have a unique implied-susceptibility
-  match?
-- How many are unmatched or ambiguous?
-- What is the observed susceptibility distribution?
-- What is the implied susceptibility distribution?
-- Among uniquely matched, interpretable pairs, how often do observed and
-  implied interpretations agree?
+The observed-versus-implied susceptibility comparison is deferred and
+is not currently a Gold dashboard objective. The related Silver source
+datasets are retained for possible future investigation.
 
 These questions are descriptive or observational. Any analysis of
 associations between prior exposures and susceptibility outcomes
 requires an explicit analytical design, validated linkage, and careful
 interpretation of limitations.
 
-## 10. Implementation sequence
+## 10. Implementation status and next steps
 
-Three Gold transformations have been implemented: antimicrobial
-susceptibility trends, resistance history, and antibiotic exposure
-resistance. Continue with the following sequence:
+The five Gold transformations in the inventory have been implemented.
+Their transformation modules, runner scripts, schemas, grains, and
+validation expectations are documented in this specification.
 
-1.  Maintain and validate `gold_antimicrobial_susceptibility_trends` as
-    the observation-level source for susceptibility trend analysis.
-2.  Maintain and validate `gold_resistance_history` as the
-    observation-level source for historical resistance analysis.
-3.  Maintain and validate `gold_antibiotic_exposure_resistance`,
-    including its eligibility, pair-grain, classification, and
-    reconciliation metrics.
-4.  Profile exact duplicate records across Silver datasets and document
-    dataset-specific decisions before changing deduplication behaviour.
-5.  Profile and validate the relationship between prior procedures and
-    culture outcomes; define and implement
-    `gold_procedure_susceptibility`.
-6.  Profile and validate the relationship between prior infecting
-    organisms and subsequent culture outcomes; define and implement
-    `gold_prior_infection_resistance`.
-7.  Profile the relationship and matching cardinality among cohort
-    observations, implied susceptibility, and susceptibility rules.
-8.  Define and implement `gold_susceptibility_comparison` only after its
-    matching and ambiguity rules are established.
-9.  Add automated schema, grain, reconciliation, and metric tests for
-    each transformation.
-10. Write approved Gold outputs to Parquet.
-11. Select the Gold outputs that need PostgreSQL serving and load them.
-12. Validate PostgreSQL tables against the Parquet outputs.
-13. Connect Superset to the approved PostgreSQL tables.
-14. Document published metrics, dashboard filters, and analytical
-    limitations.
+The next project activities are focused on operationalizing and serving
+the existing datasets rather than expanding the Gold inventory:
+
+1. Maintain the five implemented transformations and their automated
+   schema, grain, and reconciliation tests.
+2. Load selected Gold Parquet outputs into PostgreSQL.
+3. Validate PostgreSQL schemas, row counts, and key metrics against the
+   corresponding Parquet outputs.
+4. Connect Apache Superset to the approved PostgreSQL tables.
+5. Implement Apache Airflow orchestration for ingestion, Silver
+   transformations, Gold transformations, dependencies, retries, and
+   failure handling.
+6. Document published dashboard metrics, filters, and analytical
+   limitations.
+
+The observed-versus-implied susceptibility comparison remains deferred.
+The implied-susceptibility and rules datasets remain available in Silver
+but are not required by the current five-dataset Gold scope.
 
 Do not start dashboard metric interpretation until the corresponding
 Gold schema, grain, and join validation checks pass.
 
 ## 11. Outstanding decisions
 
-The following decisions remain subject to validation:
+The following decisions remain subject to validation or implementation:
 
-1.  The definitive culture-order business key and whether a stable
-    surrogate key is required.
-2.  The matching strategy and cardinality for cohort and
-    implied-susceptibility observations.
-3.  The normalization policy for susceptibility labels and
-    non-interpretable values used in comparison.
-4.  The exact eligibility rules for susceptibility trend and agreement
-    metrics.
-5.  The validated linkage strategy for prior procedures and culture
-    outcomes.
-6.  The validated linkage strategy for prior infection history and
-    subsequent culture outcomes.
-7.  The appropriate denominator for any future resistance-rate
-    calculation.
-8.  Dataset-specific exact duplicate handling decisions across Silver
-    transformations.
-9.  The final schemas and grains for the three proposed analytical
-    datasets.
-10. The physical Gold output paths, PostgreSQL schemas, and table names.
-11. Which Gold Parquet datasets should be exposed through PostgreSQL.
+1. The definitive culture-order business key and whether a stable
+   surrogate key is required for downstream serving.
+2. The PostgreSQL schemas, table names, and indexes appropriate for
+   actual analytical query patterns.
+3. Which Gold Parquet datasets should be exposed through PostgreSQL.
+4. The orchestration design, including task dependencies, retries,
+   failure handling, and run-level observability.
+5. The appropriate denominator for any future resistance-rate
+   calculation.
+6. Dataset-specific exact duplicate handling decisions if source
+   snapshots or transformation policies change.
+7. A validated matching strategy and rule-interpretation policy if the
+   deferred observed-versus-implied susceptibility objective is
+   reconsidered.
 
-These decisions must be documented before the affected metrics are
-treated as final.
+The deferred comparison must not block delivery of the current five Gold
+datasets.
 
 ## 12. Completion criteria
 
 The Gold layer is ready for analytical use when:
 
-- Each Gold dataset has an approved schema and documented grain.
+- Each of the five current Gold datasets has an approved schema and
+  documented grain.
 - Source relationships and join keys have been validated.
 - Join fanout is prevented or explicitly justified.
 - Metric definitions, numerators, denominators, and exclusions are

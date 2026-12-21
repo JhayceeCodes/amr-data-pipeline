@@ -6,6 +6,8 @@ The project uses the **Antibiotic Resistance Microbiology Dataset (ARMD)** to bu
 
 It follows a **Bronze–Silver–Gold medallion architecture**, using PySpark for processing, Parquet for data-lake storage, PostgreSQL as the analytical serving layer, and Apache Superset for visualization.
 
+> **Current implementation status:** Bronze ingestion and all nine Silver transformations are implemented. All five current Gold datasets are implemented. The pipeline is currently executed through separate scripts; Apache Airflow orchestration is planned.
+
 ## Why this project?
 
 Antimicrobial resistance (AMR) is a major public health challenge. Studying resistance patterns requires more than querying susceptibility results: microbiology observations must be connected carefully with relevant clinical history, standardized consistently, and validated before they can support analysis.
@@ -26,14 +28,15 @@ The analytical work focuses on **observational associations**. It does not treat
 
 ## Analytical objectives
 
-The Gold layer is being developed to support questions such as:
+The five implemented Gold datasets support the following analytical objectives:
 
 1. **Antimicrobial susceptibility trends:** How do observed susceptibility results vary by organism, antibiotic, culture type, care setting, and study period?
 2. **Resistance history:** What historical resistance observations are associated with organisms and antibiotics, and how are they distributed across recorded time intervals?
 3. **Prior antibiotic exposure:** How do resistance outcomes vary across prior antibiotic classes, subtypes, medication groups, and exposure intervals?
-4. **Prior clinical procedures:** How do susceptibility outcomes differ across groups with different prior procedure histories?
+4. **Prior clinical procedures:** How do susceptibility outcomes vary across groups with different prior procedure histories?
 5. **Prior infection history:** How does previously recorded infecting-organism history relate to resistance in subsequent culture observations?
-6. **Observed versus implied susceptibility:** Where reliable matching is possible, how do observed susceptibility results compare with source-provided implied susceptibility?
+
+> **Scope note — deferred sixth objective:** An observed-versus-implied susceptibility comparison was investigated but is currently **pended until further notice**. Profiling identified unresolved matching-cardinality issues and limited coverage and ambiguity in the source susceptibility-rules reference. To avoid unsupported matching or inference logic and keep the project scope focused, this objective is not included in the current Gold implementation. The implied-susceptibility and susceptibility-rules datasets remain available in Silver for possible future use.
 
 Metrics and denominators are defined during implementation and validation. Test counts accompany rates, missing or uninterpretable results are not silently treated as susceptible, and ambiguous joins are investigated rather than assumed to be one-to-one.
 
@@ -113,12 +116,16 @@ Gold prepares datasets for specific analytical questions rather than combining e
 - Tracks output counts and validation results.
 - Persists analytical outputs in Parquet, with validated datasets intended for PostgreSQL serving.
 
-Implemented Gold datasets currently include:
+The five implemented Gold datasets are:
 
 - `gold_antimicrobial_susceptibility_trends`
 - `gold_resistance_history`
+- `gold_antibiotic_exposure_resistance`
+- `gold_procedure_susceptibility`
+- `gold_prior_infection_resistance`
 
-Additional Gold datasets are planned for antibiotic exposure and resistance, procedure and susceptibility, prior infection and resistance, and observed-versus-implied susceptibility comparison.
+The observed-versus-implied susceptibility comparison is deferred and is
+not part of the current Gold layer.
 
 ## Data model
 
@@ -137,20 +144,28 @@ Key modeling principles:
 - One-to-many relationships are profiled before joins. Event-level tables are not joined directly when doing so would multiply records unexpectedly.
 - Surrogate identifiers may be introduced for analytical modeling without replacing source-level identity and lineage.
 
-## Batch data flow
+## Batch processing flow
 
-![AMR Data Pipeline batch data flow](images/flow.png)
+The current workflow is executed through separate scripts:
 
-1. **Ingestion:** Stage selected source files and capture ingestion metadata.
-2. **Bronze:** Preserve raw source snapshots.
-3. **Silver:** Standardize and validate source datasets with PySpark.
-4. **Silver quality gate:** Validate outputs, reconcile record counts, and retain rejected records for investigation.
-5. **Gold:** Build analytical datasets at defined grains.
-6. **Gold quality gate:** Validate analytical rules, output counts, and relevant relationships.
-7. **Warehouse loading:** Load approved analytical datasets into PostgreSQL.
-8. **Visualization:** Explore curated datasets through Apache Superset.
+1. **Source acquisition:** Download the selected ARMD CSV datasets from
+   the [Dryad ARMD dataset](https://doi.org/10.5061/dryad.jq2bvq8kp).
+2. **Source placement:** Store the downloaded files under the project's
+   `data/source/` directory using the expected source filenames.
+3. **Bronze ingestion:** Run the wildcard ingestion option to ingest all
+   selected source files, or run the ingestion process for individual
+   datasets.
+4. **Silver transformations:** Run the required Silver transformation
+   runner scripts to standardize, validate, and publish the Silver
+   Parquet datasets.
+5. **Gold transformations:** Run the five Gold transformation runner
+   scripts to produce the analytical Parquet datasets.
+6. **Serving and visualization:** Load selected Gold outputs into
+   PostgreSQL and explore them through Apache Superset.
 
-Apache Airflow is intended to coordinate task dependencies, scheduling, retries, and failure handling as orchestration is integrated. Pipeline logs and run reports provide execution traceability.
+Apache Airflow orchestration is planned. Once implemented, it will
+coordinate these dependencies and replace the current manual,
+script-by-script execution with a unified workflow run.
 
 ## Technology stack
 
@@ -160,8 +175,8 @@ Apache Airflow is intended to coordinate task dependencies, scheduling, retries,
 | Apache Spark / PySpark | DataFrame transformations and analytical processing |
 | Parquet | Columnar storage for the data layers |
 | Apache Airflow | Planned workflow orchestration and scheduling |
-| PostgreSQL | Planned analytical serving and warehouse layer |
-| Apache Superset | Planned dashboards and visual exploration |
+| PostgreSQL | Analytical serving and warehouse layer |
+| Apache Superset | Dashboarding and visual exploration |
 | pytest | Automated tests for transformations and validation logic |
 | Ruff | Python linting and formatting |
 | Linux utilities | Initial inspection of CPU, memory, disk, and process usage |
@@ -196,11 +211,9 @@ Pipeline and system monitoring will be expanded alongside orchestration. Prometh
 - Linux or another supported Python environment.
 - A Python version compatible with the project configuration.
 - [uv](https://docs.astral.sh/uv/) for dependency and environment management.
-- Access to the ARMD source files.
+- Access to the selected ARMD source CSV files.
 
-### Install dependencies
-
-Clone the repository and enter the project directory:
+### 1. Clone the repository and install dependencies
 
 ```bash
 git clone https://github.com/JhayceeCodes/amr-data-pipeline.git
@@ -208,17 +221,62 @@ cd amr-data-pipeline
 uv sync
 ```
 
-Place the selected source files in the location expected by the project's Bronze ingestion configuration. Refer to the project configuration and ingestion scripts for the exact input paths.
+### 2. Download the source datasets
 
-### Run the tests
+There is currently no API-based ingestion from the ARMD publication.
+Download the required CSV datasets directly from the
+[Dryad ARMD dataset](https://doi.org/10.5061/dryad.jq2bvq8kp).
 
-```bash
-uv run pytest
+Place the downloaded source files in:
+
+```text
+data/
+└── source/
+    ├── microbiology_cultures_cohort.csv
+    ├── microbiology_cultures_antibiotic_class_exposure.csv
+    ├── microbiology_cultures_antibiotic_subtype_exposure.csv
+    ├── microbiology_cultures_prior_med.csv
+    ├── microbiology_culture_prior_infecting_organism.csv
+    ├── microbiology_cultures_priorprocedures.csv
+    ├── microbiology_cultures_microbial_resistance.csv
+    ├── microbiology_cultures_implied_susceptibility.csv
+    └── implied_susceptibility_rules.csv
 ```
 
-### Run the Silver transformations
+Use the source filenames expected by the ingestion configuration. You
+only need to download datasets used by the transformations you intend to
+run, together with any required reference inputs.
 
-From the repository root, run the transformation scripts individually:
+### 3. Run Bronze ingestion
+
+Run the Bronze ingestion script from the repository root after placing
+the downloaded CSV files in the configured source directory
+(`data/source/`).
+
+To ingest **all CSV files** in the source directory:
+
+```bash
+uv run python scripts/ingestion/ingest_bronze.py
+```
+
+To ingest **selected CSV files**, pass their filenames as positional
+arguments. Pass filenames only, not paths:
+
+```bash
+uv run python scripts/ingestion/ingest_bronze.py dataset_one.csv dataset_two.csv
+```
+
+With no filenames supplied, the script discovers and ingests every
+`*.csv` file in `SOURCE_DIR`. When filenames are supplied, it resolves
+each one relative to `SOURCE_DIR`. The script continues processing
+other datasets if an individual ingestion fails, then exits with a
+failure summary if any datasets failed.
+
+### 4. Run the Silver transformations
+
+After the required source datasets have been ingested into Bronze, run
+the corresponding Silver transformation runners from the repository
+root. The current runners are:
 
 ```bash
 uv run python scripts/transformations/transform_silver_cohort.py
@@ -232,9 +290,40 @@ uv run python scripts/transformations/transform_silver_prior_procedure.py
 uv run python scripts/transformations/transform_silver_susceptibility_rules.py
 ```
 
-Run them from the project root so configured relative paths resolve correctly. The scripts execute independently; inspect their run reports and output locations after each run.
+Run only the transformations whose required Bronze inputs are available.
+Inspect the run reports and output locations after execution.
 
-These commands cover the Silver transformation runners. Bronze ingestion and Gold execution should be run using their corresponding project scripts and configuration.
+### 5. Run the Gold transformations
+
+Once the required Silver datasets have been published successfully, run
+the five Gold transformation runners:
+
+```bash
+uv run python scripts/transformations/transform_gold_antimicrobial_susceptibility_trends.py
+uv run python scripts/transformations/transform_gold_resistance_history.py
+uv run python scripts/transformations/transform_gold_antibiotic_exposure_resistance.py
+uv run python scripts/transformations/transform_gold_procedure_susceptibility.py
+uv run python scripts/transformations/transform_gold_prior_infection_resistance.py
+```
+
+Each Gold runner depends on its corresponding Silver inputs. Review its
+run report and confirm successful publication and validation before
+using the output for analysis.
+
+### 6. Run the tests
+
+```bash
+uv run pytest
+```
+
+### Future orchestration
+
+The steps above describe the current manual execution workflow. Once
+Apache Airflow is implemented, source ingestion, Silver transformations,
+Gold transformations, dependencies, retries, and failure handling will
+be coordinated through an Airflow workflow. The intention is to replace
+the separate manual runner invocations with a straightforward
+orchestrated run.
 
 ## Analytical and scientific considerations
 
@@ -250,24 +339,62 @@ This is a data engineering and exploratory analysis project, not a clinical deci
 - Dataset joins are validated for ambiguous matches and unintended row multiplication.
 - Source-data limitations are documented alongside analytical outputs.
 
-The initial version does not perform real-time or streaming ingestion, causal inference, clinical decision-making, or automatic susceptibility inference beyond validated source rules.
+The current implementation does not perform real-time or streaming ingestion, causal inference, clinical decision-making, or API-based retrieval of the ARMD source files.
 
-## Project roadmap
+## Project structure
 
-- [x] Define project scope and medallion architecture.
-- [x] Profile the selected ARMD source tables.
-- [x] Implement the Bronze and Silver processing foundation.
-- [x] Implement the nine Silver transformations.
-- [x] Add Silver validation, quarantine, run reporting, and automated tests.
-- [x] Implement the initial Gold susceptibility-trends dataset.
-- [x] Implement the Gold resistance-history dataset.
-- [ ] Complete the remaining Gold analytical datasets.
-- [ ] Add Gold quality gates and end-to-end reconciliation.
-- [ ] Load approved Gold datasets into PostgreSQL.
-- [ ] Orchestrate the batch workflow with Apache Airflow.
-- [ ] Build Apache Superset dashboards.
-- [ ] Expand pipeline and system monitoring.
-- [ ] Reconcile selected analytical outputs with the existing AMR analytics baseline.
+The repository is organized around the medallion layers, reusable
+transformation logic, execution scripts, tests, and project
+documentation.
+
+```text
+amr-data-pipeline/
+├── data/
+│   ├── source/                 # Downloaded ARMD source CSV files
+│   ├── bronze/                 # Ingested source snapshots
+│   ├── silver/                 # Standardized Silver Parquet datasets
+│   ├── gold/                   # Analytical Gold Parquet datasets
+│   └── profiling/              # Data profiling outputs and reports
+├── scripts/
+│   ├── ingestion/              # Bronze ingestion runners
+│   ├── profiling/              # Source and Silver profiling scripts
+│   └── transformations/        # Silver and Gold transformation runners
+├── src/
+│   └── amr_pipeline/
+│       ├── transformations/
+│       │   ├── silver/         # Silver transformation implementations
+│       │   └── gold/           # Gold transformation implementations
+│       ├── runners/            # Shared transformation runner utilities
+│       └── ...                 # Shared pipeline utilities
+├── tests/
+│   ├── unit/
+│   │   └── transformations/   # Transformation unit tests
+│   └── ...                     # Other test modules
+├── docs/                       # Project documentation
+├── pyproject.toml              # Project metadata and dependencies
+├── uv.lock                     # Locked dependency versions
+└── README.md
+```
+
+This is a conceptual guide to the main project areas. Individual files
+and subdirectories may evolve as the pipeline develops.
+
+### Key directories
+
+| Path | Purpose |
+|---|---|
+| `data/source/` | Manually downloaded source datasets from Dryad |
+| `data/bronze/` | Raw ingested snapshots and ingestion metadata |
+| `data/silver/` | Standardized and validated Parquet datasets |
+| `data/gold/` | Five implemented analytical Parquet datasets and run reports |
+| `data/profiling/` | Profiling results used to understand source quality and relationships |
+| `scripts/ingestion/` | Scripts for wildcard or individual Bronze ingestion |
+| `scripts/profiling/` | Reusable profiling entry points |
+| `scripts/transformations/` | Silver and Gold runner scripts |
+| `src/amr_pipeline/transformations/` | Transformation implementation modules |
+| `src/amr_pipeline/runners/` | Shared execution, validation, and publication logic |
+| `tests/` | Automated tests for transformation and pipeline behaviour |
+| `docs/` | Data dictionaries, specifications, and supporting documentation |
 
 ## Project limitations
 
