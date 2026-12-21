@@ -1,5 +1,5 @@
 
-"""Gold dataset transformation for antimicrobial susceptibility trends."""
+"""Gold dataset transformation for antimicrobial (antibiotic-focused) susceptibility trends."""
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -14,10 +14,10 @@ REQUIRED_COLUMNS = {
 }
 
 
-def transform_antimicrobial_susceptibility_trends(
+def transform_antibiotic_susceptibility_trends(
     silver_df: DataFrame,
 ) -> tuple[DataFrame, dict]:
-    """Build the Gold antimicrobial susceptibility trends dataset."""
+    """Build the Gold antibiotic susceptibility trends dataset."""
 
     missing_columns = REQUIRED_COLUMNS.difference(silver_df.columns)
 

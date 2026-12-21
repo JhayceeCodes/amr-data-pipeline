@@ -114,13 +114,13 @@ than reintroducing source CSV naming inconsistencies.
 
 ## 3. Gold dataset inventory
 
-| Gold dataset                               | Analytical area                          | Implemented grain                                                                                        | Status      |
-|:-------------------------------------------|:-----------------------------------------|:---------------------------------------------------------------------------------------------------------|:------------|
-| `gold_antimicrobial_susceptibility_trends` | Susceptibility trends                    | One eligible cohort susceptibility observation                                                          | Implemented |
-| `gold_resistance_history`                  | Historical resistance                    | One retained source resistance-history observation                                                      | Implemented |
-| `gold_antibiotic_exposure_resistance`      | Prior antibiotic exposure and resistance | One prior medication exposure observation paired with one eligible culture susceptibility observation   | Implemented |
-| `gold_procedure_susceptibility`            | Prior procedures and susceptibility      | One prior procedure observation paired with one eligible culture susceptibility observation             | Implemented |
-| `gold_prior_infection_resistance`          | Prior infection history and resistance   | One prior infection observation paired with one eligible culture susceptibility observation             | Implemented |
+| Gold dataset                            | Analytical area                          | Implemented grain                                                                                        | Status      |
+|:----------------------------------------|:-----------------------------------------|:---------------------------------------------------------------------------------------------------------|:------------|
+| `gold_antibiotic_susceptibility_trends` | Susceptibility trends                    | One eligible cohort susceptibility observation                                                          | Implemented |
+| `gold_resistance_history`               | Historical resistance                    | One retained source resistance-history observation                                                      | Implemented |
+| `gold_antibiotic_exposure_resistance`   | Prior antibiotic exposure and resistance | One prior medication exposure observation paired with one eligible culture susceptibility observation   | Implemented |
+| `gold_procedure_susceptibility`         | Prior procedures and susceptibility      | One prior procedure observation paired with one eligible culture susceptibility observation             | Implemented |
+| `gold_prior_infection_resistance`       | Prior infection history and resistance   | One prior infection observation paired with one eligible culture susceptibility observation             | Implemented |
 
 All five datasets have implemented transformations, runner scripts, and
 passing unit tests. The first two preserve their respective source
@@ -138,17 +138,17 @@ current Gold inventory. Its investigation is retained in Section 4.6.
 
 ### 3.1 Implemented transformation locations
 
-| Gold dataset                               | Transformation module                                                          | Runner script                                                                   |
-|:-------------------------------------------|:-------------------------------------------------------------------------------|:--------------------------------------------------------------------------------|
-| `gold_antimicrobial_susceptibility_trends` | `src/amr_pipeline/transformations/gold/antimicrobial_susceptibility_trends.py` | `scripts/transformations/transform_gold_antimicrobial_susceptibility_trends.py` |
-| `gold_resistance_history`                  | `src/amr_pipeline/transformations/gold/resistance_history.py`                  | `scripts/transformations/transform_gold_resistance_history.py`                  |
-| `gold_antibiotic_exposure_resistance`      | `src/amr_pipeline/transformations/gold/antibiotic_exposure_resistance.py`      | `scripts/transformations/transform_gold_antibiotic_exposure_resistance.py`      |
-| `gold_procedure_susceptibility`            | `src/amr_pipeline/transformations/gold/procedure_susceptibility.py`            | `scripts/transformations/transform_gold_procedure_susceptibility.py`            |
-| `gold_prior_infection_resistance`          | `src/amr_pipeline/transformations/gold/prior_infection_resistance.py`          | `scripts/transformations/transform_gold_prior_infection_resistance.py`          |
+| Gold dataset                            | Transformation module                                                          | Runner script                                                                |
+|:----------------------------------------|:-------------------------------------------------------------------------------|:-----------------------------------------------------------------------------|
+| `gold_antibiotic_susceptibility_trends` | `src/amr_pipeline/transformations/gold/antimicrobial_susceptibility_trends.py` | `scripts/transformations/transform_gold_antibiotic_susceptibility_trends.py` |
+| `gold_resistance_history`               | `src/amr_pipeline/transformations/gold/resistance_history.py`                  | `scripts/transformations/transform_gold_resistance_history.py`               |
+| `gold_antibiotic_exposure_resistance`   | `src/amr_pipeline/transformations/gold/antibiotic_exposure_resistance.py`      | `scripts/transformations/transform_gold_antibiotic_exposure_resistance.py`   |
+| `gold_procedure_susceptibility`         | `src/amr_pipeline/transformations/gold/procedure_susceptibility.py`            | `scripts/transformations/transform_gold_procedure_susceptibility.py`         |
+| `gold_prior_infection_resistance`       | `src/amr_pipeline/transformations/gold/prior_infection_resistance.py`          | `scripts/transformations/transform_gold_prior_infection_resistance.py`       |
 
 ## 4. Gold dataset specifications
 
-## 4.1 `gold_antimicrobial_susceptibility_trends`
+## 4.1 `gold_antibiotic_susceptibility_trends`
 
 ### Purpose
 
@@ -1018,7 +1018,7 @@ accidentally or be treated as a simple record match.
 
 ### 7.2 Grain checks
 
-- `gold_antimicrobial_susceptibility_trends` preserves its eligible
+- `gold_antibiotic_susceptibility_trends` preserves its eligible
   cohort observation grain.
 - `gold_resistance_history` preserves its source resistance-history
   observation grain.

@@ -12,20 +12,20 @@ from pathlib import Path
 
 from pyspark.sql import SparkSession
 
-from amr_pipeline.transformations.gold.antimicrobial_susceptibility_trends import (
-    transform_antimicrobial_susceptibility_trends,
+from amr_pipeline.transformations.gold.antibiotic_susceptibility_trends import (
+    transform_antibiotic_susceptibility_trends,
 )
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 SOURCE_PATH = PROJECT_ROOT / "data/silver/silver_culture_cohort"
-GOLD_PATH = PROJECT_ROOT / "data/gold/gold_antimicrobial_susceptibility_trends"
+GOLD_PATH = PROJECT_ROOT / "data/gold/gold_antibiotic_susceptibility_trends"
 
 STAGING_ROOT = PROJECT_ROOT / "data/gold/_staging"
 RUNS_ROOT = PROJECT_ROOT / "data/gold/runs"
 
-TRANSFORMATION_NAME = "gold_antimicrobial_susceptibility_trends"
+TRANSFORMATION_NAME = "gold_antibiotic_susceptibility_trends"
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,7 @@ def run_transformation() -> dict:
         logger.info("Applying Gold transformation.")
 
         gold_df, transformation_metrics = (
-            transform_antimicrobial_susceptibility_trends(
+            transform_antibiotic_susceptibility_trends(
                 silver_df
             )
         )

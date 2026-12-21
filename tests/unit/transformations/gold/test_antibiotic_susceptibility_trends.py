@@ -6,8 +6,8 @@ from datetime import datetime
 import pytest
 from pyspark.sql import types as T
 
-from amr_pipeline.transformations.gold.antimicrobial_susceptibility_trends import (
-    transform_antimicrobial_susceptibility_trends,
+from amr_pipeline.transformations.gold.antibiotic_susceptibility_trends import (
+    transform_antibiotic_susceptibility_trends,
 )
 
 
@@ -95,7 +95,7 @@ def culture_rows():
 def test_transforms_only_eligible_records(spark, culture_rows):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, metrics = transform_antimicrobial_susceptibility_trends(
+    gold, metrics = transform_antibiotic_susceptibility_trends(
         source
     )
 
@@ -110,7 +110,7 @@ def test_transforms_only_eligible_records(spark, culture_rows):
 def test_derives_temporal_attributes(spark, culture_rows):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, _ = transform_antimicrobial_susceptibility_trends(
+    gold, _ = transform_antibiotic_susceptibility_trends(
         source
     )
 
@@ -129,7 +129,7 @@ def test_preserves_original_susceptibility_observations(
 ):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, _ = transform_antimicrobial_susceptibility_trends(
+    gold, _ = transform_antibiotic_susceptibility_trends(
         source
     )
 
@@ -155,7 +155,7 @@ def test_null_culture_time_does_not_exclude_eligible_record(
 ):
     source = spark.createDataFrame(culture_rows, SCHEMA)
 
-    gold, _ = transform_antimicrobial_susceptibility_trends(
+    gold, _ = transform_antibiotic_susceptibility_trends(
         source
     )
 
@@ -184,7 +184,7 @@ def test_does_not_deduplicate_repeated_observations(spark):
         SCHEMA,
     )
 
-    gold, metrics = transform_antimicrobial_susceptibility_trends(
+    gold, metrics = transform_antibiotic_susceptibility_trends(
         source
     )
 
@@ -204,7 +204,7 @@ def test_missing_required_column_fails(spark, culture_rows):
         ValueError,
         match="missing required columns",
     ):
-        transform_antimicrobial_susceptibility_trends(source)
+        transform_antibiotic_susceptibility_trends(source)
 
 
 @pytest.mark.parametrize(
@@ -231,13 +231,13 @@ def test_each_required_column_is_enforced(
         ValueError,
         match="missing required columns",
     ):
-        transform_antimicrobial_susceptibility_trends(source)
+        transform_antibiotic_susceptibility_trends(source)
 
 
 def test_empty_input_returns_zero_metrics(spark):
     source = spark.createDataFrame([], SCHEMA)
 
-    gold, metrics = transform_antimicrobial_susceptibility_trends(
+    gold, metrics = transform_antibiotic_susceptibility_trends(
         source
     )
 

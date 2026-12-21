@@ -281,13 +281,13 @@ For text fields, distinguish actual nulls, empty strings, whitespace-only values
 Gold consumes selected Silver datasets and produces analytical outputs.
 The current Gold layer contains five implemented datasets:
 
-| Gold dataset | Purpose | Status |
-|---|---|---|
-| `gold_antimicrobial_susceptibility_trends` | Culture susceptibility observations for trend analysis | Implemented |
-| `gold_resistance_history` | Historical microbial resistance observations | Implemented |
-| `gold_antibiotic_exposure_resistance` | Prior antibiotic exposure and resistance associations | Implemented |
-| `gold_procedure_susceptibility` | Prior procedures and susceptibility outcomes | Implemented |
-| `gold_prior_infection_resistance` | Prior infection history and subsequent resistance | Implemented |
+| Gold dataset                            | Purpose | Status |
+|-----------------------------------------|---|---|
+| `gold_antibiotic_susceptibility_trends` | Culture susceptibility observations for trend analysis | Implemented |
+| `gold_resistance_history`               | Historical microbial resistance observations | Implemented |
+| `gold_antibiotic_exposure_resistance`   | Prior antibiotic exposure and resistance associations | Implemented |
+| `gold_procedure_susceptibility`         | Prior procedures and susceptibility outcomes | Implemented |
+| `gold_prior_infection_resistance`       | Prior infection history and subsequent resistance | Implemented |
 
 The observed-versus-implied susceptibility comparison was considered
 during Gold design but is currently deferred. The

@@ -299,7 +299,7 @@ Once the required Silver datasets have been published successfully, run
 the five Gold transformation runners:
 
 ```bash
-uv run python scripts/transformations/transform_gold_antimicrobial_susceptibility_trends.py
+uv run python scripts/transformations/transform_gold_antibiotic_susceptibility_trends.py
 uv run python scripts/transformations/transform_gold_resistance_history.py
 uv run python scripts/transformations/transform_gold_antibiotic_exposure_resistance.py
 uv run python scripts/transformations/transform_gold_procedure_susceptibility.py
