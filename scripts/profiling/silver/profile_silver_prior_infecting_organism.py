@@ -714,7 +714,7 @@ def main() -> None:
         )
 
         report_path = (
-            REPORT_DIR / "prior_infection_profile.json"
+            REPORT_DIR / "profiling_report.json"
         )
 
         report_path.write_text(
