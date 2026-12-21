@@ -6,6 +6,7 @@ dependencies = [
     "ipykernel>=7.4.0",
     "pandas>=2.2,<3.0",
     "pyspark>=4.2.0",
+    "python-dotenv>=1.2.4",
 ]
 
 [build-system]
