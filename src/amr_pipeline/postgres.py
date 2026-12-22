@@ -38,3 +38,16 @@ def get_postgres_config() -> tuple[str, dict[str, str]]:
     }
 
     return jdbc_url, properties
+
+
+def get_postgres_dsn() -> str:
+    """Retrieve the PostgreSQL DSN from environment variables."""
+
+    dsn = os.getenv("POSTGRES_DSN")
+
+    if not dsn:
+        raise ValueError(
+            "POSTGRES_DSN environment variable is not set."
+        )
+
+    return dsn
