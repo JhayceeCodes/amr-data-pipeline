@@ -14,7 +14,7 @@ from amr_pipeline.config import (
 from amr_pipeline.logging_config import configure_logging
 from amr_pipeline.runners.silver.common import (
     SilverTransformationConfig,
-    run_silver_transformation,
+    execute_silver_transformation,
 )
 from amr_pipeline.spark import create_spark_session
 from amr_pipeline.transformations.silver.antibiotic_class_exposure import (
@@ -40,45 +40,20 @@ def main() -> int:
     configure_logging()
     spark = create_spark_session("AMR-Silver-Antibiotic-Class-Exposure")
 
-    config = SilverTransformationConfig(
-        transformation="silver_antibiotic_class_exposure",
-        transformation_version="1.0.0",
-        source_path=SOURCE_PATH,
-        silver_path=SILVER_PATH,
-        quarantine_path=QUARANTINE_PATH,
-        staging_root=STAGING_ROOT,
-        runs_root=SILVER_RUNS_DIR,
-        project_root=PROJECT_ROOT,
-        transform=transform_antibiotic_class_exposure,
-    )
-
     try:
-        result = run_silver_transformation(spark, config)
-
-        logger.info(
-            "Antibiotic class exposure run completed with "
-            "status=%s; run_id=%s",
-            result.status,
-            result.run_id,
+        config = SilverTransformationConfig(
+            transformation="silver_antibiotic_class_exposure",
+            transformation_version="1.0.0",
+            source_path=SOURCE_PATH,
+            silver_path=SILVER_PATH,
+            quarantine_path=QUARANTINE_PATH,
+            staging_root=STAGING_ROOT,
+            runs_root=SILVER_RUNS_DIR,
+            project_root=PROJECT_ROOT,
+            transform=transform_antibiotic_class_exposure,
         )
 
-        if result.status != "success":
-            logger.error(
-                "Antibiotic class exposure run failed: %s",
-                result.error,
-            )
-            return 1
-
-        logger.info("Metrics: %s", result.metrics)
-        logger.info("Run report: %s", result.report_path)
-        return 0
-
-    except Exception:
-        logger.exception(
-            "Silver antibiotic class exposure transformation failed"
-        )
-        return 1
-
+        return execute_silver_transformation(spark, config)
     finally:
         spark.stop()
 

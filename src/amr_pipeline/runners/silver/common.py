@@ -640,3 +640,43 @@ def run_silver_transformation(
             if value is not None
         },
     )
+
+
+def execute_silver_transformation(
+    spark: SparkSession,
+    config: SilverTransformationConfig,
+) -> int:
+    """Execute a Silver transformation and return its CLI exit code."""
+    try:
+        result = run_silver_transformation(
+            spark=spark,
+            config=config,
+        )
+
+        if result.status in {"success", "skipped"}:
+            logger.info(
+                "Transformation completed: status=%s, run_id=%s",
+                result.status,
+                result.run_id,
+            )
+            logger.info("Run report: %s", result.report_path)
+
+            if result.status == "success":
+                logger.info("Metrics: %s", result.metrics)
+
+            return 0
+
+        logger.error(
+            "Transformation did not complete successfully: "
+            "status=%s, error=%s",
+            result.status,
+            result.error,
+        )
+        return 1
+
+    except Exception:
+        logger.exception(
+            "Unexpected error executing Silver transformation: %s",
+            config.transformation,
+        )
+        return 1
