@@ -14,3 +14,11 @@ def spark() -> SparkSession:
     yield session
 
     session.stop()
+
+
+@pytest.fixture
+def matching_output_fingerprints() -> dict[str, str]:
+    return {
+        "silver_output": "b" * 64,
+        "quarantine_output": "c" * 64,
+    }
