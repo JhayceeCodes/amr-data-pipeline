@@ -962,3 +962,121 @@ def test_runner_rejects_non_callable_transform(
             spark=spark,
             config=invalid_config,
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_exit_code"),
+    [
+        ("success", 0),
+        ("skipped", 0),
+        ("partial", 1),
+        ("failed", 1),
+    ],
+)
+def test_execute_silver_transformation_returns_expected_exit_code(
+    spark: SparkSession,
+    runner_config: SilverTransformationConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: str,
+    expected_exit_code: int,
+) -> None:
+    caplog.set_level("INFO", logger=common.__name__)
+    result = SimpleNamespace(
+        status=status,
+        run_id="run-001",
+        report_path=runner_config.runs_root / "run-001.json",
+        metrics={"input_rows": 100, "output_rows": 100},
+        error="Transformation error" if status in {"partial", "failed"} else None,
+    )
+
+    execute = Mock(return_value=result)
+
+    monkeypatch.setattr(
+        common,
+        "run_silver_transformation",
+        execute,
+    )
+
+    exit_code = common.execute_silver_transformation(
+        spark=spark,
+        config=runner_config,
+    )
+
+    assert exit_code == expected_exit_code
+
+    execute.assert_called_once_with(
+        spark=spark,
+        config=runner_config,
+    )
+
+    if status in {"success", "skipped"}:
+        assert "Transformation completed" in caplog.text
+        assert "run-001" in caplog.text
+
+    else:
+        assert "did not complete successfully" in caplog.text
+        assert "Transformation error" in caplog.text
+
+
+def test_execute_silver_transformation_handles_unexpected_exception(
+    spark: SparkSession,
+    runner_config: SilverTransformationConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    execute = Mock(
+        side_effect=RuntimeError("Unexpected runner error")
+    )
+
+    monkeypatch.setattr(
+        common,
+        "run_silver_transformation",
+        execute,
+    )
+
+    exit_code = common.execute_silver_transformation(
+        spark=spark,
+        config=runner_config,
+    )
+
+    assert exit_code == 1
+
+    execute.assert_called_once_with(
+        spark=spark,
+        config=runner_config,
+    )
+
+    assert "Unexpected error executing Silver transformation" in caplog.text
+    assert "Unexpected runner error" in caplog.text
+
+
+def test_execute_silver_transformation_does_not_log_metrics_when_skipped(
+    spark: SparkSession,
+    runner_config: SilverTransformationConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=common.__name__)
+    result = SimpleNamespace(
+        status="skipped",
+        run_id="run-002",
+        report_path=runner_config.runs_root / "run-002.json",
+        metrics={"input_rows": 100},
+        error=None,
+    )
+
+    monkeypatch.setattr(
+        common,
+        "run_silver_transformation",
+        Mock(return_value=result),
+    )
+
+    exit_code = common.execute_silver_transformation(
+        spark=spark,
+        config=runner_config,
+    )
+
+    assert exit_code == 0
+    assert "Transformation completed" in caplog.text
+    assert "Metrics:" not in caplog.text
