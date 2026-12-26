@@ -1,7 +1,6 @@
 """Bronze ingestion for source CSV snapshots."""
 
 import csv
-import hashlib
 import json
 import logging
 import shutil
@@ -13,19 +12,10 @@ from pyspark.sql.types import StringType, StructField, StructType
 
 from amr_pipeline.config import PROJECT_ROOT
 from amr_pipeline.spark import create_spark_session
+from amr_pipeline.utils.checksums import calculate_sha256
 
 logger = logging.getLogger(__name__)
 
-
-def calculate_sha256(path: Path) -> str:
-    """Return the SHA-256 checksum of a file."""
-    digest = hashlib.sha256()
-
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-
-    return digest.hexdigest()
 
 
 def count_csv_rows(path: Path) -> int:
