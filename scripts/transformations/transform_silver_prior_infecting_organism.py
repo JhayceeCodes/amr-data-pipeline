@@ -62,6 +62,7 @@ def main() -> int:
     try:
         config = SilverTransformationConfig(
             transformation="silver_prior_infecting_organism",
+            transformation_version="1.0.0",
             source_path=SOURCE_PATH,
             silver_path=SILVER_PATH,
             quarantine_path=QUARANTINE_PATH,

@@ -42,6 +42,7 @@ def main() -> int:
 
     config = SilverTransformationConfig(
         transformation="silver_implied_susceptibility",
+        transformation_version="1.0.0",
         source_path=SOURCE_PATH,
         silver_path=SILVER_PATH,
         quarantine_path=QUARANTINE_PATH,

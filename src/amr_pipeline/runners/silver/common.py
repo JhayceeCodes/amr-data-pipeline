@@ -1,4 +1,3 @@
-
 """Shared orchestration for Silver transformations."""
 
 from __future__ import annotations
@@ -6,13 +5,17 @@ from __future__ import annotations
 import logging
 import uuid
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from pyspark.sql import DataFrame, SparkSession
 
+from amr_pipeline.runners.silver.idempotency import (
+    IdempotencyResult,
+    check_silver_idempotency,
+)
 from amr_pipeline.runners.silver.publishing import (
     PublicationResult,
     publish_staged_outputs,
@@ -30,6 +33,7 @@ from amr_pipeline.runners.silver.validation import (
     ValidationResult,
     validate_staged_outputs,
 )
+from amr_pipeline.utils.checksums import calculate_path_sha256
 
 
 logger = logging.getLogger(__name__)
@@ -53,11 +57,12 @@ class SilverTransformationConfig:
     runs_root: Path
     project_root: Path
     transform: SilverTransformation
+    transformation_version: str = "1.0.0"
 
 
 @dataclass(frozen=True, slots=True)
 class SilverRunResult:
-    """Outcome of a complete Silver transformation run."""
+    """Outcome of a complete or reused Silver transformation run."""
 
     run_id: str
     transformation: str
@@ -67,12 +72,14 @@ class SilverRunResult:
     source_path: Path
     silver_path: Path
     quarantine_path: Path
-    staging: StagedOutputs
+    staging: StagedOutputs | None
     report_path: Path
     metrics: Mapping[str, Any]
     validation: ValidationResult | None
     publication: PublicationResult | None
     error: str | None = None
+    fingerprints: Mapping[str, str] = field(default_factory=dict)
+    reused_from_run_id: str | None = None
 
     @property
     def validation_passed(self) -> bool:
@@ -86,6 +93,12 @@ class SilverRunResult:
     @property
     def published_outputs(self) -> dict[str, bool]:
         """Return publication states in run-report format."""
+
+        if self.status == "skipped":
+            return {
+                "silver": True,
+                "quarantine": True,
+            }
 
         if self.publication is None:
             return {
@@ -107,6 +120,14 @@ def _validate_config(config: SilverTransformationConfig) -> None:
 
     if not config.transformation or not config.transformation.strip():
         raise ValueError("transformation must be a non-empty string.")
+
+    if (
+        not config.transformation_version
+        or not config.transformation_version.strip()
+    ):
+        raise ValueError(
+            "transformation_version must be a non-empty string."
+        )
 
     if not callable(config.transform):
         raise TypeError("config.transform must be callable.")
@@ -147,11 +168,157 @@ def _validate_config(config: SilverTransformationConfig) -> None:
             "runs_root must be separate from the source and final outputs."
         )
 
+    if runs_root == staging_root:
+        raise ValueError(
+            "runs_root and staging_root must be different locations."
+        )
+
 
 def _build_error_message(exc: Exception) -> str:
     """Format an exception for the run report."""
 
     return f"{type(exc).__name__}: {exc}"
+
+
+def _build_run_report(
+    *,
+    run_id: str,
+    config: SilverTransformationConfig,
+    status: str,
+    started_at_utc: str,
+    completed_at_utc: str,
+    staging_path: Path,
+    report_path: Path,
+    metrics: Mapping[str, Any],
+    validation: ValidationResult | None,
+    publication: PublicationResult | None,
+    fingerprints: Mapping[str, str | None],
+    reused_from_run_id: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    """Build a report using the current transformation configuration."""
+
+    return build_run_report(
+        run_id=run_id,
+        transformation=config.transformation,
+        transformation_version=config.transformation_version,
+        status=status,
+        started_at_utc=started_at_utc,
+        completed_at_utc=completed_at_utc,
+        source_path=Path(config.source_path),
+        silver_path=Path(config.silver_path),
+        quarantine_path=Path(config.quarantine_path),
+        staging_path=staging_path,
+        report_path=report_path,
+        project_root=Path(config.project_root),
+        metrics=metrics,
+        validation=validation,
+        publication=publication,
+        fingerprints=fingerprints,
+        reused_from_run_id=reused_from_run_id,
+        error=error,
+    )
+
+
+def _persist_report(
+    *,
+    report: Mapping[str, Any],
+    report_path: Path,
+) -> None:
+    """Persist a report and raise a clear error if persistence fails."""
+
+    try:
+        write_run_report(
+            report=report,
+            report_path=report_path,
+        )
+    except Exception as exc:
+        logger.critical(
+            "Unable to persist Silver run report: %s",
+            report_path,
+            exc_info=True,
+        )
+        raise RuntimeError(
+            f"Silver run report could not be persisted: {report_path}"
+        ) from exc
+
+
+def _build_skipped_result(
+    *,
+    run_id: str,
+    config: SilverTransformationConfig,
+    started_at_utc: str,
+    staging_path: Path,
+    report_path: Path,
+    idempotency: IdempotencyResult,
+) -> SilverRunResult:
+    """Persist a skipped-run report and return its result."""
+
+    if not idempotency.reusable or not idempotency.reused_from_run_id:
+        raise ValueError(
+            "A skipped result requires a reusable idempotency result."
+        )
+
+    completed_at_utc = _utc_now().isoformat()
+
+    fingerprints = idempotency.fingerprints
+
+    report = _build_run_report(
+        run_id=run_id,
+        config=config,
+        status="skipped",
+        started_at_utc=started_at_utc,
+        completed_at_utc=completed_at_utc,
+        staging_path=staging_path,
+        report_path=report_path,
+        metrics={},
+        validation=None,
+        publication=None,
+        fingerprints=fingerprints,
+        reused_from_run_id=idempotency.reused_from_run_id,
+    )
+
+    _persist_report(
+        report=report,
+        report_path=report_path,
+    )
+
+    logger.info(
+        "Skipping Silver transformation '%s'. "
+        "Reusing successful run %s.",
+        config.transformation,
+        idempotency.reused_from_run_id,
+    )
+
+    return SilverRunResult(
+        run_id=run_id,
+        transformation=config.transformation,
+        status="skipped",
+        started_at_utc=started_at_utc,
+        completed_at_utc=completed_at_utc,
+        source_path=Path(config.source_path),
+        silver_path=Path(config.silver_path),
+        quarantine_path=Path(config.quarantine_path),
+        staging=None,
+        report_path=report_path,
+        metrics={},
+        validation=None,
+        publication=None,
+        fingerprints=fingerprints,
+        reused_from_run_id=idempotency.reused_from_run_id,
+    )
+
+
+def _fingerprint_published_outputs(
+    silver_path: Path,
+    quarantine_path: Path,
+) -> dict[str, str]:
+    """Fingerprint both final outputs after publication."""
+
+    return {
+        "silver_output": calculate_path_sha256(silver_path),
+        "quarantine_output": calculate_path_sha256(quarantine_path),
+    }
 
 
 def run_silver_transformation(
@@ -164,15 +331,22 @@ def run_silver_transformation(
 
         1. Validate the runner configuration.
         2. Generate a unique run ID.
-        3. Read the Bronze Parquet source.
-        4. Invoke the configured transformation function.
-        5. Persist both outputs under the run-specific staging directory.
-        6. Read back and validate the persisted outputs.
-        7. Publish both outputs if validation passes.
-        8. Persist the run report.
+        3. Check whether a previous successful execution can be reused.
+        4. Read the Bronze Parquet source.
+        5. Invoke the configured transformation function.
+        6. Persist both outputs under the run-specific staging directory.
+        7. Read back and validate the persisted outputs.
+        8. Fingerprint the staged outputs.
+        9. Publish both outputs if validation passes.
+       10. Verify the fingerprints of the published outputs.
+       11. Persist the run report.
 
     A run is successful only when validation passes, both outputs are
-    published, and the run report is persisted.
+    published, their fingerprints are verified, and the run report is
+    persisted.
+
+    A skipped run is successful reuse of previously published outputs
+    whose source, transformation version and output fingerprints match.
 
     Failed and partial executions are also reported whenever the report
     directory is writable.
@@ -193,27 +367,78 @@ def run_silver_transformation(
     staging_path = staging_root / run_id
     report_path = runs_root / f"{run_id}.json"
 
-    # Initialize these before the execution block so that a failure at any
-    # stage can still produce a useful run report.
-    staged_outputs = StagedOutputs(
-        run_id=run_id,
-        staging_path=staging_path,
-        silver_path=staging_path / "silver",
-        quarantine_path=staging_path / "quarantine",
-    )
+    staged_outputs: StagedOutputs | None = None
     metrics: dict[str, Any] = {}
     validation: ValidationResult | None = None
     publication: PublicationResult | None = None
+    fingerprints: dict[str, str | None] = {}
     status = "failed"
     error: str | None = None
 
     logger.info(
-        "Starting Silver transformation '%s' (run_id=%s).",
+        "Starting Silver transformation '%s' version %s (run_id=%s).",
         config.transformation,
+        config.transformation_version,
         run_id,
     )
 
     try:
+        logger.info(
+            "Checking idempotency for Silver transformation '%s'.",
+            config.transformation,
+        )
+
+        idempotency = check_silver_idempotency(
+            transformation=config.transformation,
+            transformation_version=config.transformation_version,
+            source_path=source_path,
+            silver_path=silver_path,
+            quarantine_path=quarantine_path,
+            runs_dir=runs_root,
+            project_root=project_root,
+        )
+
+        # The idempotency check calculates all three fingerprints when
+        # both published outputs exist. On a first run, outputs do not
+        # exist yet, so calculate the source fingerprint here.
+        source_fingerprint = idempotency.fingerprints.get("source")
+
+        if source_fingerprint is None:
+            source_fingerprint = calculate_path_sha256(source_path)
+
+        fingerprints["source"] = source_fingerprint
+
+        if idempotency.reusable:
+            return _build_skipped_result(
+                run_id=run_id,
+                config=config,
+                started_at_utc=started_at_utc,
+                staging_path=staging_path,
+                report_path=report_path,
+                idempotency=idempotency,
+            )
+
+        logger.info(
+            "Transformation is not reusable: %s",
+            idempotency.reason,
+        )
+
+        # Existing outputs that do not match a successful report must
+        # never be overwritten. Fail before starting an expensive Spark job.
+        existing_outputs = [
+            path
+            for path in (silver_path, quarantine_path)
+            if path.exists()
+        ]
+
+        if existing_outputs:
+            paths = ", ".join(str(path) for path in existing_outputs)
+            raise FileExistsError(
+                "Existing Silver or quarantine output(s) cannot be reused "
+                "and will not be overwritten. Archive or remove them through "
+                f"an explicit rebuild procedure before retrying: {paths}"
+            )
+
         logger.info("Reading Bronze source from %s.", source_path)
 
         source_df = spark.read.parquet(str(source_path))
@@ -294,6 +519,18 @@ def run_silver_transformation(
                 run_id,
             )
 
+            # Fingerprint staged outputs after successful validation.
+            fingerprints.update(
+                {
+                    "silver_output": calculate_path_sha256(
+                        staged_outputs.silver_path
+                    ),
+                    "quarantine_output": calculate_path_sha256(
+                        staged_outputs.quarantine_path
+                    ),
+                }
+            )
+
             publication = publish_staged_outputs(
                 staged_outputs=staged_outputs,
                 silver_path=silver_path,
@@ -301,9 +538,30 @@ def run_silver_transformation(
             )
 
             if publication.passed:
+                # Verify the final published datasets, not only the
+                # temporary staged datasets.
+                published_fingerprints = _fingerprint_published_outputs(
+                    silver_path,
+                    quarantine_path,
+                )
+
+                if (
+                    published_fingerprints["silver_output"]
+                    != fingerprints["silver_output"]
+                    or published_fingerprints["quarantine_output"]
+                    != fingerprints["quarantine_output"]
+                ):
+                    raise ValueError(
+                        "Published output fingerprints differ from the "
+                        "validated staged output fingerprints."
+                    )
+
+                fingerprints.update(published_fingerprints)
                 status = "success"
+
                 logger.info(
-                    "Both outputs published successfully for run %s.",
+                    "Both outputs published and fingerprint-verified "
+                    "for run %s.",
                     run_id,
                 )
 
@@ -337,52 +595,29 @@ def run_silver_transformation(
 
     completed_at_utc = _utc_now().isoformat()
 
-    report = build_run_report(
+    report = _build_run_report(
         run_id=run_id,
-        transformation=config.transformation,
+        config=config,
         status=status,
         started_at_utc=started_at_utc,
         completed_at_utc=completed_at_utc,
-        source_path=source_path,
-        silver_path=silver_path,
-        quarantine_path=quarantine_path,
-        staging_path=staged_outputs.staging_path,
+        staging_path=(
+            staged_outputs.staging_path
+            if staged_outputs is not None
+            else staging_path
+        ),
         report_path=report_path,
-        project_root=project_root,
         metrics=metrics,
         validation=validation,
         publication=publication,
+        fingerprints=fingerprints,
         error=error,
     )
 
-    try:
-        write_run_report(
-            report=report,
-            report_path=report_path,
-        )
-
-    except Exception as report_exc:
-        logger.critical(
-            "Unable to persist the run report for '%s' (run_id=%s). "
-            "Current run status: %s. Published outputs: %s. "
-            "Original error: %s",
-            config.transformation,
-            run_id,
-            status,
-            (
-                publication.published_outputs
-                if publication is not None
-                else {"silver": False, "quarantine": False}
-            ),
-            error,
-            exc_info=True,
-        )
-
-        raise RuntimeError(
-            f"Silver run {run_id} could not persist its run report. "
-            f"Published outputs: "
-            f"{publication.published_outputs if publication else {}}."
-        ) from report_exc
+    _persist_report(
+        report=report,
+        report_path=report_path,
+    )
 
     return SilverRunResult(
         run_id=run_id,
@@ -399,4 +634,9 @@ def run_silver_transformation(
         validation=validation,
         publication=publication,
         error=error,
+        fingerprints={
+            key: value
+            for key, value in fingerprints.items()
+            if value is not None
+        },
     )
