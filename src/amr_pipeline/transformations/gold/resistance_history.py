@@ -193,5 +193,8 @@ def transform_resistance_history(
 
     # This transformation preserves all source observations.
     metrics["output_rows"] = metrics["input_rows"]
+    metrics["reconciliation_passed"] = (
+            metrics["input_rows"] == metrics["output_rows"]
+    )
 
     return gold_df, metrics

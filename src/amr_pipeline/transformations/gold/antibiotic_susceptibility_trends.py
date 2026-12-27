@@ -66,6 +66,13 @@ def transform_antibiotic_susceptibility_trends(
         "input_rows": input_rows,
         "eligible_rows": eligible_rows,
         "excluded_rows": input_rows - eligible_rows,
+        "output_rows": gold_df.count(),
     }
+
+    metrics["reconciliation_passed"] = (
+            metrics["input_rows"]
+            == metrics["eligible_rows"] + metrics["excluded_rows"]
+            and metrics["eligible_rows"] == metrics["output_rows"]
+    )
 
     return gold_df, metrics

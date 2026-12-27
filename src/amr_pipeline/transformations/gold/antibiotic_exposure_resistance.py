@@ -541,4 +541,30 @@ def transform_antibiotic_exposure_resistance(
         "output_rows": output_rows,
     }
 
+    metrics["reconciliation_passed"] = all(
+        [
+            metrics["prior_medication_input_rows"]
+            == (
+                    metrics["exposure_rows_with_culture"]
+                    + metrics["exposure_rows_without_culture"]
+            ),
+
+            metrics["culture_cohort_input_rows"]
+            == (
+                    metrics["culture_rows_with_exposure"]
+                    + metrics["culture_rows_without_exposure"]
+            ),
+
+            metrics["matched_exposure_culture_pairs"]
+            + metrics["unmatched_exposure_output_rows"]
+            == (
+                    metrics["eligible_susceptibility_observation_rows"]
+                    + metrics["ineligible_susceptibility_observation_rows"]
+            ),
+
+            metrics["eligible_susceptibility_observation_rows"]
+            == metrics["output_rows"],
+        ]
+    )
+
     return gold, metrics
