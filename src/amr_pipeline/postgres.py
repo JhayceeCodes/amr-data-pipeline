@@ -1,6 +1,7 @@
 """PostgreSQL connection configuration."""
 
 import os
+import psycopg
 from urllib.parse import unquote, urlparse
 
 from dotenv import load_dotenv
@@ -51,3 +52,13 @@ def get_postgres_dsn() -> str:
         )
 
     return dsn
+
+
+
+def get_postgres_connection() -> psycopg.Connection:
+    """Create and return a native PostgreSQL connection."""
+
+    return psycopg.connect(
+        get_postgres_dsn(),
+        connect_timeout=10,
+    )
