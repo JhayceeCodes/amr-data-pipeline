@@ -177,14 +177,23 @@ def publish_staging_table(
                 (lock_key,),
             )
 
-            # Retrieve table columns in their defined order.
-            def get_columns(
+            def get_column_metadata(
                 schema_name: str,
                 table_name: str,
-            ) -> list[str]:
+            ) -> list[tuple]:
+                """Retrieve ordered PostgreSQL column metadata."""
+
                 rows = conn.execute(
                     """
-                    SELECT column_name
+                    SELECT
+                        column_name,
+                        data_type,
+                        udt_name,
+                        character_maximum_length,
+                        numeric_precision,
+                        numeric_scale,
+                        datetime_precision,
+                        is_nullable
                     FROM information_schema.columns
                     WHERE table_schema = %s
                       AND table_name = %s
@@ -193,14 +202,15 @@ def publish_staging_table(
                     (schema_name, table_name),
                 ).fetchall()
 
-                return [row[0] for row in rows]
+                return rows
 
-            target_columns = get_columns(
+            # Retrieve target and staging schemas.
+            target_columns = get_column_metadata(
                 target_schema,
                 target_table,
             )
 
-            staging_columns = get_columns(
+            staging_columns = get_column_metadata(
                 staging_schema,
                 staging_table,
             )
@@ -217,12 +227,25 @@ def publish_staging_table(
                     f"{staging_schema}.{staging_table}"
                 )
 
+            # Validate schema compatibility.
             if target_columns != staging_columns:
                 raise ValueError(
-                    "Target and staging table columns do not match."
+                    "Target and staging table schemas do not match.\n"
+                    f"Target schema: {target_columns}\n"
+                    f"Staging schema: {staging_columns}"
                 )
 
-            # Validate staging row count.
+            # Extract column names and construct the INSERT column list.
+            target_column_names = [
+                column[0] for column in target_columns
+            ]
+
+            column_list = sql.SQL(", ").join(
+                sql.Identifier(column)
+                for column in target_column_names
+            )
+
+            # Validate staging row count against the Spark source count.
             staged_rows = conn.execute(
                 sql.SQL("SELECT COUNT(*) FROM {}").format(
                     staging_ref
@@ -235,12 +258,7 @@ def publish_staging_table(
                     f"source={source_rows}, staged={staged_rows}"
                 )
 
-            column_list = sql.SQL(", ").join(
-                sql.Identifier(column)
-                for column in target_columns
-            )
-
-            # Replace warehouse contents inside the current transaction.
+            # Replace warehouse data inside the current transaction.
             conn.execute(
                 sql.SQL("TRUNCATE TABLE {}").format(target_ref)
             )
@@ -260,6 +278,7 @@ def publish_staging_table(
                 )
             )
 
+            # Validate the published row count.
             target_rows = conn.execute(
                 sql.SQL("SELECT COUNT(*) FROM {}").format(
                     target_ref
@@ -273,7 +292,7 @@ def publish_staging_table(
                 )
 
             # Audit success commits atomically with warehouse replacement.
-            conn.execute(
+            audit_result = conn.execute(
                 """
                 UPDATE ops.warehouse_load_audit
                 SET
@@ -285,6 +304,12 @@ def publish_staging_table(
                 """,
                 (staged_rows, target_rows, load_id),
             )
+
+            if audit_result.rowcount != 1:
+                raise RuntimeError(
+                    f"Expected to update one audit record for "
+                    f"{load_id}, but updated {audit_result.rowcount}."
+                )
 
     except Exception as exc:
         logger.exception(
