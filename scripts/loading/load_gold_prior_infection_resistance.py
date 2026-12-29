@@ -1,13 +1,8 @@
 """Load Gold prior infection resistance into PostgreSQL."""
 
-import logging
-
-from amr_pipeline.config import GOLD_DIR
 from amr_pipeline.logging_config import configure_logging
-from amr_pipeline.loaders.postgres import load_dataframe_to_postgres
+from amr_pipeline.loaders.gold import load_gold_dataset
 from amr_pipeline.spark import create_spark_session
-
-logger = logging.getLogger(__name__)
 
 
 def main() -> None:
@@ -23,29 +18,9 @@ def main() -> None:
     )
 
     try:
-        table_name = "gold_prior_infection_resistance"
-        source_path = GOLD_DIR / table_name
-
-        logger.info("Reading Gold dataset: %s", source_path)
-
-        df = spark.read.parquet(str(source_path))
-        source_count = df.count()
-
-        logger.info(
-            "Source dataset loaded | rows=%d",
-            source_count,
-        )
-
-        load_dataframe_to_postgres(
-            df=df,
-            table_name=table_name,
-        )
-
-        logger.info(
-            "PostgreSQL write operation completed | "
-            "table=%s | source_rows=%d",
-            table_name,
-            source_count,
+        load_gold_dataset(
+            spark=spark,
+            table_name="gold_prior_infection_resistance",
         )
 
     finally:
