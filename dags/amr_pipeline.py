@@ -1,3 +1,4 @@
+
 """Orchestrate the AMR data pipeline."""
 
 from datetime import datetime, timedelta
@@ -6,7 +7,8 @@ from airflow.sdk import DAG, TaskGroup
 from airflow.providers.standard.operators.bash import BashOperator
 
 
-INGESTION_DATASETS = {
+
+BRONZE_INGESTIONS = {
     "ingest_cohort": "microbiology_cultures_cohort.csv",
     "ingest_microbial_resistance": (
         "microbiology_cultures_microbial_resistance.csv"
@@ -33,6 +35,7 @@ INGESTION_DATASETS = {
         "implied_susceptibility_rules.csv"
     ),
 }
+
 
 SILVER_TRANSFORMATIONS = {
     "transform_silver_cohort": (
@@ -74,7 +77,6 @@ SILVER_TRANSFORMATIONS = {
 }
 
 
-
 GOLD_TRANSFORMATIONS = {
     "transform_gold_resistance_history": (
         "transform_gold_resistance_history.py",
@@ -110,7 +112,30 @@ GOLD_TRANSFORMATIONS = {
 }
 
 
+GOLD_WAREHOUSE_LOADS = {
+    "load_gold_resistance_history": (
+        "load_gold_resistance_history.py",
+        "transform_gold_resistance_history",
+    ),
+    "load_gold_antibiotic_susceptibility_trends": (
+        "load_gold_antibiotic_susceptibility_trends.py",
+        "transform_gold_antibiotic_susceptibility_trends",
+    ),
+    "load_gold_procedure_susceptibility": (
+        "load_gold_procedure_susceptibility.py",
+        "transform_gold_procedure_susceptibility",
+    ),
+    "load_gold_prior_infection_resistance": (
+        "load_gold_prior_infection_resistance.py",
+        "transform_gold_prior_infection_resistance",
+    ),
+    "load_gold_antibiotic_exposure_resistance": (
+        "load_gold_antibiotic_exposure_resistance.py",
+        "transform_gold_antibiotic_exposure_resistance",
+    ),
+}
 
+# PS: Explicitly define timezone when scheduling DAGs.
 with DAG(
     dag_id="amr_pipeline",
     description="End-to-end AMR data engineering pipeline",
@@ -125,70 +150,60 @@ with DAG(
     },
     tags=["amr", "data-engineering"],
 ) as dag:
+
+    # Bronze ingestion
     ingestion_tasks = {}
 
-    with TaskGroup(group_id="bronze_ingestion") as bronze_ingestion:
-
-        for task_id, filename in INGESTION_DATASETS.items():
+    with TaskGroup(group_id="bronze_ingestion"):
+        for task_id, filename in BRONZE_INGESTIONS.items():
             ingestion_task = BashOperator(
                 task_id=task_id,
-                bash_command=f"""
-                    set -euo pipefail
-
-                    cd /opt/amr
-
-                    /opt/amr-venv/bin/python \
-                        scripts/ingestion/ingest_bronze.py \
-                        {filename}
-                """,
+                bash_command=(
+                    "set -euo pipefail\n"
+                    "/opt/amr-venv/bin/python "
+                    f"scripts/ingestion/ingest_bronze.py {filename}"
+                ),
+                cwd="/opt/amr",
             )
 
             ingestion_tasks[task_id] = ingestion_task
 
+    # Silver transformations
     silver_tasks = {}
 
-    with TaskGroup(
-            group_id="silver_transformations"
-    ) as silver_transformations:
-
+    with TaskGroup(group_id="silver_transformations"):
         for task_id, (script_name, ingestion_task_id) in (
-                SILVER_TRANSFORMATIONS.items()
+            SILVER_TRANSFORMATIONS.items()
         ):
             silver_task = BashOperator(
                 task_id=task_id,
-                bash_command=f"""
-                    set -euo pipefail
-
-                    cd /opt/amr
-
-                    /opt/amr-venv/bin/python \
-                        scripts/transformations/{script_name}
-                """,
+                bash_command=(
+                    "set -euo pipefail\n"
+                    "/opt/amr-venv/bin/python "
+                    f"scripts/transformations/{script_name}"
+                ),
+                cwd="/opt/amr",
             )
 
             silver_tasks[task_id] = silver_task
 
             ingestion_tasks[ingestion_task_id] >> silver_task
 
+    # Gold transformations
     gold_tasks = {}
 
-    with TaskGroup(
-            group_id="gold_transformations"
-    ) as gold_transformations:
-
+    with TaskGroup(group_id="gold_transformations"):
         for task_id, (script_name, silver_dependencies) in (
-                GOLD_TRANSFORMATIONS.items()
+            GOLD_TRANSFORMATIONS.items()
         ):
             gold_task = BashOperator(
                 task_id=task_id,
-                bash_command=f"""
-                    set -euo pipefail
-
-                    cd /opt/amr
-
-                    /opt/amr-venv/bin/python \
-                        scripts/transformations/{script_name}
-                """,
+                bash_command=(
+                    "set -euo pipefail\n"
+                    "/opt/amr-venv/bin/python "
+                    f"scripts/transformations/{script_name}"
+                ),
+                cwd="/opt/amr",
             )
 
             gold_tasks[task_id] = gold_task
@@ -197,3 +212,23 @@ with DAG(
             for silver_task_id in silver_dependencies:
                 silver_tasks[silver_task_id] >> gold_task
 
+    # PostgreSQL warehouse loading
+    loading_tasks = {}
+
+    with TaskGroup(group_id="warehouse_loading"):
+        for task_id, (script_name, gold_task_id) in (
+            GOLD_WAREHOUSE_LOADS.items()
+        ):
+            loading_task = BashOperator(
+                task_id=task_id,
+                bash_command=(
+                    "set -euo pipefail\n"
+                    "/opt/amr-venv/bin/python "
+                    f"scripts/loading/{script_name}"
+                ),
+                cwd="/opt/amr",
+            )
+
+            loading_tasks[task_id] = loading_task
+
+            gold_tasks[gold_task_id] >> loading_task
