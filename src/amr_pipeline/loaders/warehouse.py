@@ -6,6 +6,7 @@ import re
 import uuid
 
 from pathlib import Path
+
 from psycopg import sql
 
 from amr_pipeline.postgres import get_postgres_connection
@@ -37,7 +38,6 @@ def generate_staging_table_name(
     validate_identifier(target_table)
 
     run_suffix = uuid.uuid4().hex[:12]
-
     staging_table = f"stg_{target_table}_{run_suffix}"
 
     validate_identifier(staging_table)
@@ -99,12 +99,113 @@ def drop_staging_table(staging_table: str) -> None:
     )
 
 
+def start_warehouse_load(
+    target_table: str,
+    staging_table: str,
+    source_path: str | Path,
+) -> uuid.UUID:
+    """Create an audit record before starting a warehouse load."""
+
+    validate_identifier(target_table)
+    validate_identifier(staging_table)
+
+    load_id = uuid.uuid4()
+
+    with get_postgres_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO ops.warehouse_load_audit (
+                load_id,
+                target_schema,
+                target_table,
+                staging_schema,
+                staging_table,
+                source_path,
+                status
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, 'started')
+            """,
+            (
+                load_id,
+                WAREHOUSE_SCHEMA,
+                target_table,
+                STAGING_SCHEMA,
+                staging_table,
+                str(source_path),
+            ),
+        )
+
+    logger.info(
+        "Warehouse load audit started | "
+        "load_id=%s | target=%s.%s",
+        load_id,
+        WAREHOUSE_SCHEMA,
+        target_table,
+    )
+
+    return load_id
+
+
+def update_warehouse_load_source_rows(
+    load_id: uuid.UUID,
+    source_rows: int,
+) -> None:
+    """Update the source row count in the load audit."""
+
+    with get_postgres_connection() as conn:
+        result = conn.execute(
+            """
+            UPDATE ops.warehouse_load_audit
+            SET source_rows = %s
+            WHERE load_id = %s
+              AND status = 'started'
+            """,
+            (source_rows, load_id),
+        )
+
+        if result.rowcount != 1:
+            raise RuntimeError(
+                f"Could not update source row count for load {load_id}."
+            )
+
+
+def mark_warehouse_load_failed(
+    load_id: uuid.UUID,
+    error: Exception,
+) -> None:
+    """Mark a warehouse load as failed."""
+
+    with get_postgres_connection() as conn:
+        result = conn.execute(
+            """
+            UPDATE ops.warehouse_load_audit
+            SET
+                status = 'failed',
+                completed_at = NOW(),
+                error_message = %s
+            WHERE load_id = %s
+              AND status = 'started'
+            """,
+            (str(error)[:4000], load_id),
+        )
+
+        if result.rowcount != 1:
+            raise RuntimeError(
+                f"Could not mark warehouse load {load_id} as failed."
+            )
+
+    logger.error(
+        "Warehouse load marked as failed | load_id=%s",
+        load_id,
+    )
+
 
 def publish_staging_table(
     target_table: str,
     staging_table: str,
     source_path: str | Path,
     source_rows: int,
+    load_id: uuid.UUID,
 ) -> str:
     """Transactionally replace a warehouse table using staged data."""
 
@@ -116,8 +217,6 @@ def publish_staging_table(
             "Cannot publish an empty dataset. "
             "The warehouse table will remain unchanged."
         )
-
-    load_id = uuid.uuid4()
 
     target_schema = WAREHOUSE_SCHEMA
     staging_schema = STAGING_SCHEMA
@@ -134,33 +233,6 @@ def publish_staging_table(
         staging_schema,
         staging_table,
     )
-
-    # Create the initial audit record independently.
-    with get_postgres_connection() as conn:
-        conn.execute(
-            """
-            INSERT INTO ops.warehouse_load_audit (
-                load_id,
-                target_schema,
-                target_table,
-                staging_schema,
-                staging_table,
-                source_path,
-                source_rows,
-                status
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, 'started')
-            """,
-            (
-                load_id,
-                target_schema,
-                target_table,
-                staging_schema,
-                staging_table,
-                str(source_path),
-                source_rows,
-            ),
-        )
 
     try:
         with get_postgres_connection() as conn:
@@ -183,7 +255,7 @@ def publish_staging_table(
             ) -> list[tuple]:
                 """Retrieve ordered PostgreSQL column metadata."""
 
-                rows = conn.execute(
+                return conn.execute(
                     """
                     SELECT
                         column_name,
@@ -201,8 +273,6 @@ def publish_staging_table(
                     """,
                     (schema_name, table_name),
                 ).fetchall()
-
-                return rows
 
             # Retrieve target and staging schemas.
             target_columns = get_column_metadata(
@@ -296,13 +366,15 @@ def publish_staging_table(
                 """
                 UPDATE ops.warehouse_load_audit
                 SET
+                    source_rows = %s,
                     staged_rows = %s,
                     target_rows = %s,
                     status = 'success',
                     completed_at = NOW()
                 WHERE load_id = %s
+                  AND status = 'started'
                 """,
-                (staged_rows, target_rows, load_id),
+                (source_rows, staged_rows, target_rows, load_id),
             )
 
             if audit_result.rowcount != 1:
@@ -311,7 +383,9 @@ def publish_staging_table(
                     f"{load_id}, but updated {audit_result.rowcount}."
                 )
 
-    except Exception as exc:
+    except Exception:
+        # The publication transaction rolls back automatically.
+        # The shared loader is responsible for recording failure.
         logger.exception(
             "Warehouse publication failed | load_id=%s | "
             "target=%s.%s",
@@ -319,30 +393,6 @@ def publish_staging_table(
             target_schema,
             target_table,
         )
-
-        # The publishing transaction has rolled back.
-        # Record failure in a separate transaction.
-        try:
-            with get_postgres_connection() as conn:
-                conn.execute(
-                    """
-                    UPDATE ops.warehouse_load_audit
-                    SET
-                        status = 'failed',
-                        completed_at = NOW(),
-                        error_message = %s
-                    WHERE load_id = %s
-                    """,
-                    (str(exc)[:4000], load_id),
-                )
-
-        except Exception:
-            logger.exception(
-                "Failed to update warehouse audit record | "
-                "load_id=%s",
-                load_id,
-            )
-
         raise
 
     # Publication has committed successfully.
