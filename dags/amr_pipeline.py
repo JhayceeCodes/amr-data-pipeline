@@ -212,10 +212,23 @@ with DAG(
             for silver_task_id in silver_dependencies:
                 silver_tasks[silver_task_id] >> gold_task
 
+
     # PostgreSQL warehouse loading
     loading_tasks = {}
 
     with TaskGroup(group_id="warehouse_loading"):
+
+        initialize_warehouse = BashOperator(
+            task_id="initialize_warehouse",
+            bash_command=(
+                "set -euo pipefail\n"
+                "/opt/amr-venv/bin/python "
+                "-m amr_pipeline.migrations.runner"
+            ),
+            cwd="/opt/amr",
+        )
+
+
         for task_id, (script_name, gold_task_id) in (
             GOLD_WAREHOUSE_LOADS.items()
         ):
@@ -232,3 +245,6 @@ with DAG(
             loading_tasks[task_id] = loading_task
 
             gold_tasks[gold_task_id] >> loading_task
+
+            # warehouse migration must succeed first.
+            initialize_warehouse >> loading_task
