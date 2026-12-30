@@ -184,6 +184,16 @@ script-by-script execution with a unified workflow run.
 
 The initial implementation is designed for local batch processing. Streaming ingestion, distributed Spark clusters, cloud storage, and Kubernetes are outside the initial scope.
 
+
+
+### PostgreSQL JDBC Driver
+
+The project bundles PostgreSQL JDBC driver 42.7.7
+under `jars/` for Spark-to-PostgreSQL connectivity.
+
+The Docker image copies this driver into `/opt/spark-jars/`
+so Spark does not need to download it at runtime.
+
 ## Data quality, testing, and observability
 
 Data quality is applied throughout the pipeline rather than treated as a final cleanup step.

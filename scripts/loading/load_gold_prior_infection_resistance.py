@@ -8,14 +8,7 @@ from amr_pipeline.spark import create_spark_session
 def main() -> None:
     configure_logging()
 
-    spark = create_spark_session(
-        app_name="Load Gold Prior Infection Resistance",
-        extra_configs={
-            "spark.jars.packages": (
-                "org.postgresql:postgresql:42.7.7"
-            ),
-        },
-    )
+    spark = create_spark_session(app_name="Load Gold Prior Infection Resistance")
 
     try:
         load_gold_dataset(

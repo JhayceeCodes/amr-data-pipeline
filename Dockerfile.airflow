@@ -17,6 +17,13 @@ ENV PATH="${JAVA_HOME}/bin:${PATH}"
 RUN mkdir -p /opt/amr-venv \
     && chown airflow:root /opt/amr-venv
 
+# Bundle PostgreSQL JDBC driver for Spark.
+RUN mkdir -p /opt/spark-jars
+
+COPY --chown=airflow:root \
+    jars/postgresql-42.7.7.jar \
+    /opt/spark-jars/postgresql-42.7.7.jar
+
 USER airflow
 
 # Copy dependency definitions and application source.
