@@ -14,7 +14,7 @@ Silver preserves source-level observations for downstream Gold transformations. 
 | Output | Silver Parquet datasets |
 | Processing | PySpark |
 | Downstream | Gold transformations, PostgreSQL, Apache Superset |
-| Orchestration | Apache Airflow (planned orchestration) |
+| Orchestration | Apache Airflow |
 
 ### 2.1 General rules
 

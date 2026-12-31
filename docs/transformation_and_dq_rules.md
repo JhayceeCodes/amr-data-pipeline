@@ -775,9 +775,36 @@ memory solely to perform quality checks.
 
 ### 8.3 Testing
 
-Use Pytest for unit tests of transformation and validation functions.
+Pytest is used to test transformation, ingestion, runner, and utility logic.
+The current test suite is primarily unit-test based and uses small synthetic
+inputs to exercise individual functions and processing behaviours.
 
-Tests should cover:
+Current test coverage is organized under `tests/`:
+
+- `tests/unit/ingestion/`: Bronze ingestion and Dryad API behaviour, including
+  authentication, metadata retrieval, and required-file manifest validation.
+- `tests/unit/transformations/silver/`: Silver transformation logic for the
+  selected source datasets.
+- `tests/unit/transformations/gold/`: Gold analytical transformation logic.
+- `tests/unit/runners/silver/` and `tests/unit/runners/gold/`: shared runner
+  behaviour, including validation, idempotency, staging, publishing, and
+  reporting.
+- `tests/unit/utils/`: reusable utility functions, including checksum
+  calculation.
+- `tests/test_spark.py`: Spark session and related foundational behaviour.
+
+The shared `tests/conftest.py` provides a session-scoped local Spark session
+and reusable test fixtures.
+
+The current suite is intended to help isolate failures in individual
+components. It does not constitute full integration or end-to-end coverage of
+the complete Bronze-to-Gold-to-PostgreSQL workflow.
+
+Dryad authentication and metadata tests make live requests to the external
+Dryad API. Actual dataset downloads and end-to-end file publication remain
+unverified while the Dryad account download restriction is in effect.
+
+Tests should continue to cover:
 
 - Valid input passes the expected checks.
 - Missing required columns cause a clear failure.
@@ -791,10 +818,13 @@ Tests should cover:
 - Row-count reconciliation detects unexplained losses or gains.
 - Empty input and unexpected category values are handled explicitly.
 
-Use small synthetic test fixtures for edge cases and representative source
-samples for integration testing. Do not rely exclusively on the full source
-datasets to validate individual rule functions.
+Use small synthetic fixtures for edge cases and representative source samples
+for transformation tests. Do not rely exclusively on the full source datasets
+to validate individual rule functions.
 
+Integration tests may be added later if broader component-boundary validation
+becomes necessary. They are not currently part of the documented test
+coverage.
 ## 9. Quality Monitoring and Operational Logging
 
 For each pipeline run, record a quality summary for each processed dataset.

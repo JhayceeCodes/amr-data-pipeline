@@ -158,7 +158,7 @@ Surrogate identifiers may be introduced in the analytical warehouse where useful
 
 The expected execution sequence is:
 
-1. **Ingestion:** Python stages source files and records ingestion metadata.
+1. **Source acquisition and ingestion:** Python validates locally available source files or, when configured, authenticates with Dryad and acquires the selected source files. Bronze ingestion then records source and ingestion metadata.
 2. **Bronze storage:** Raw source snapshots are preserved.
 3. **Silver transformation:** PySpark standardizes source data and performs initial validation.
 4. **Silver quality gate:** Automated checks determine whether the standardized data can proceed.
@@ -190,22 +190,73 @@ The initial implementation will run locally. Distributed processing and addition
 
 ## 10. Data Quality and Testing
 
-Data quality is enforced throughout the pipeline rather than treated as a final cleanup step.
+Data quality is enforced throughout the pipeline rather than treated as a
+final cleanup step. The transformation and data-quality rules document defines
+the intended checks, severity levels, reconciliation requirements, and
+failure behaviour.
 
-Initial checks will cover:
+Runtime data-quality checks cover the requirements applicable to each
+transformation, including:
 
 - **Schema validation:** Expected columns and compatible data types.
-- **Required fields:** Missing values in fields required for specific transformations.
+- **Required fields:** Missing values in fields required for specific
+  transformations.
 - **Record integrity:** Candidate-key uniqueness and duplicate investigation.
-- **Relationship integrity:** Key coverage and join cardinality between source tables.
-- **Value validation:** Unexpected categorical values and invalid time intervals.
-- **Transformation correctness:** Tests for derived fields, aggregations, and resistance calculations.
-- **Reconciliation:** Input/output counts and comparison of selected analytical outputs against established baselines.
+- **Relationship integrity:** Key coverage and join cardinality between
+  source tables.
+- **Value validation:** Unexpected categorical values and invalid time
+  intervals.
+- **Transformation correctness:** Validation of derived fields, aggregations,
+  and analytical calculations.
+- **Reconciliation:** Input/output counts and other transformation-specific
+  metrics.
 
-Duplicate records will not be removed automatically without understanding whether they represent redundant data or distinct clinical events.
+Duplicate records are not removed automatically without understanding whether
+they represent redundant data or distinct clinical events.
 
-Observed susceptibility results and inferred susceptibility results will be tracked separately. The source rules will be validated before they are used to derive additional results.
+Observed susceptibility results and inferred susceptibility results are
+tracked separately. Source rules are validated before they are used to derive
+additional results.
 
+### 10.1 Automated testing
+
+Pytest is used for automated tests. The current suite is primarily unit-test
+based and is organized under `tests/`:
+
+- Ingestion tests cover Bronze ingestion and Dryad API authentication and
+  metadata behaviour.
+- Silver and Gold transformation tests exercise the individual analytical
+  transformations.
+- Runner tests cover shared execution behaviour such as validation,
+  idempotency, staging, publishing, and reporting.
+- Utility tests cover reusable functionality such as checksums.
+- A shared local Spark session is provided through `tests/conftest.py`.
+
+The tests use focused inputs to help identify failures in individual
+components. They should not be described as full integration or end-to-end
+coverage of the complete pipeline.
+
+Dryad API authentication and metadata tests require access to the external
+service. Actual Dryad dataset downloads have not yet been fully verified
+because the account is currently subject to a download restriction.
+
+The test suite can be run with:
+
+```bash
+uv run pytest
+```
+
+Individual test directories can also be run independently, for example:
+
+```bash
+uv run pytest tests/unit/ingestion/
+uv run pytest tests/unit/transformations/silver/
+uv run pytest tests/unit/transformations/gold/
+```
+
+The absence of a full integration-test suite is a documented limitation of the
+current testing approach, not evidence that the pipeline has no automated
+testing.
 ## 11. Monitoring and Observability
 
 Monitoring will cover pipeline execution, data quality, and system resources.
@@ -347,8 +398,14 @@ The MVP will be considered complete when:
 
 ---
 
-**Project status:** Design and source profiling
+**Project status:** Core batch pipeline implemented; documentation and
+validation refinements ongoing.
 
 **Primary dataset:** Antibiotic Resistance Microbiology Dataset (ARMD)
 
 **Processing approach:** Local batch processing using a medallion architecture
+
+**Testing status:** Automated unit tests cover ingestion, transformations,
+runner behaviour, and utilities. Full integration and end-to-end test coverage
+is not currently implemented. Dryad authentication and metadata retrieval are
+tested; actual downloads remain pending resolution of the account restriction.

@@ -1193,20 +1193,21 @@ The five Gold transformations in the inventory have been implemented.
 Their transformation modules, runner scripts, schemas, grains, and
 validation expectations are documented in this specification.
 
-The next project activities are focused on operationalizing and serving
-the existing datasets rather than expanding the Gold inventory:
+The five Gold transformations and the end-to-end Airflow orchestration
+have been implemented. The remaining project activities are focused on
+maintaining the pipeline and operationalizing its analytical outputs
+rather than expanding the current Gold inventory:
 
 1. Maintain the five implemented transformations and their automated
    schema, grain, and reconciliation tests.
-2. Load selected Gold Parquet outputs into PostgreSQL.
-3. Validate PostgreSQL schemas, row counts, and key metrics against the
+2. Maintain the Airflow DAG, task dependencies, retries, and failure
+   handling as the pipeline evolves.
+3. Load selected Gold Parquet outputs into PostgreSQL where required for
+   analytical querying.
+4. Validate PostgreSQL schemas, row counts, and key metrics against the
    corresponding Parquet outputs.
-4. Connect Apache Superset to the approved PostgreSQL tables.
-5. Implement Apache Airflow orchestration for ingestion, Silver
-   transformations, Gold transformations, dependencies, retries, and
-   failure handling.
-6. Document published dashboard metrics, filters, and analytical
-   limitations.
+5. Connect Apache Superset to the approved PostgreSQL tables and document
+   published dashboard metrics, filters, and analytical limitations.
 
 The observed-versus-implied susceptibility comparison remains deferred.
 The implied-susceptibility and rules datasets remain available in Silver
@@ -1224,8 +1225,8 @@ The following decisions remain subject to validation or implementation:
 2. The PostgreSQL schemas, table names, and indexes appropriate for
    actual analytical query patterns.
 3. Which Gold Parquet datasets should be exposed through PostgreSQL.
-4. The orchestration design, including task dependencies, retries,
-   failure handling, and run-level observability.
+4. The level of run-level observability and operational monitoring
+   required as the orchestrated pipeline is maintained.
 5. The appropriate denominator for any future resistance-rate
    calculation.
 6. Dataset-specific exact duplicate handling decisions if source
