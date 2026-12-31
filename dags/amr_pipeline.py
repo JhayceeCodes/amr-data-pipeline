@@ -155,6 +155,16 @@ with DAG(
     ingestion_tasks = {}
 
     with TaskGroup(group_id="bronze_ingestion"):
+        acquire_source = BashOperator(
+            task_id="acquire_source_data",
+            bash_command=(
+                "set -euo pipefail\n"
+                "/opt/amr-venv/bin/python "
+                "scripts/ingestion/acquire_source_data.py"
+            ),
+            cwd="/opt/amr",
+        )
+
         for task_id, filename in BRONZE_INGESTIONS.items():
             ingestion_task = BashOperator(
                 task_id=task_id,
@@ -167,6 +177,7 @@ with DAG(
             )
 
             ingestion_tasks[task_id] = ingestion_task
+            acquire_source >> ingestion_task
 
     # Silver transformations
     silver_tasks = {}
@@ -237,14 +248,4 @@ with DAG(
                 bash_command=(
                     "set -euo pipefail\n"
                     "/opt/amr-venv/bin/python "
-                    f"scripts/loading/{script_name}"
-                ),
-                cwd="/opt/amr",
-            )
-
-            loading_tasks[task_id] = loading_task
-
-            gold_tasks[gold_task_id] >> loading_task
-
-            # warehouse migration must succeed first.
-            initialize_warehouse >> loading_task
+                    f"s
