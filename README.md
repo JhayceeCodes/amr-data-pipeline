@@ -6,7 +6,7 @@ The project uses the **Antibiotic Resistance Microbiology Dataset (ARMD)** to bu
 
 It follows a **Bronze–Silver–Gold medallion architecture**, using PySpark for processing, Parquet for data-lake storage, PostgreSQL as the analytical serving layer, and Apache Superset for visualization.
 
-> **Current implementation status:** Bronze ingestion and all nine Silver transformations are implemented. All five current Gold datasets are implemented. The pipeline is currently executed through separate scripts; Apache Airflow orchestration is planned.
+> **Current implementation status:** Bronze ingestion, all nine Silver transformations, and all five Gold transformations are implemented. Apache Airflow orchestration is implemented. Source acquisition supports local files and an optional Dryad API path; actual Dryad downloads remain subject to account download eligibility.
 
 ## Why this project?
 
@@ -47,7 +47,7 @@ The primary source is the **Antibiotic Resistance Microbiology Dataset (ARMD)**.
 - Dataset: [Dryad — ARMD](https://doi.org/10.5061/dryad.jq2bvq8kp)
 - Research paper: [arXiv:2503.07664](https://arxiv.org/abs/2503.07664)
 
-The pipeline uses eight clinical/event tables and one supporting reference-rules file:
+The pipeline uses eight clinical/event tables and one supporting reference-rules file. The optional Dryad integration targets the documented dataset version; remote file downloads may be restricted by Dryad account eligibility:
 
 | Source | Role |
 |---|---|
@@ -65,7 +65,7 @@ The cohort is the central source for observed microbiology and susceptibility ou
 
 ## Architecture
 
-The pipeline uses a medallion architecture to separate raw source preservation, standardized data, and analytical outputs.
+The pipeline uses a medallion architecture to separate raw source preservation, standardized data, and analytical outputs. Apache Airflow coordinates the source acquisition, Bronze, Silver, Gold, and serving workflow through a DAG.
 
 ![AMR Data Pipeline architecture](images/architecture.png)
 
@@ -118,7 +118,7 @@ Gold prepares datasets for specific analytical questions rather than combining e
 
 The five implemented Gold datasets are:
 
-- `gold_antimicrobial_susceptibility_trends`
+- `gold_antibiotic_susceptibility_trends`
 - `gold_resistance_history`
 - `gold_antibiotic_exposure_resistance`
 - `gold_procedure_susceptibility`
@@ -146,26 +146,22 @@ Key modeling principles:
 
 ## Batch processing flow
 
-The current workflow is executed through separate scripts:
+The workflow is orchestrated with Apache Airflow. Its stages include:
 
-1. **Source acquisition:** Download the selected ARMD CSV datasets from
-   the [Dryad ARMD dataset](https://doi.org/10.5061/dryad.jq2bvq8kp).
-2. **Source placement:** Store the downloaded files under the project's
-   `data/source/` directory using the expected source filenames.
-3. **Bronze ingestion:** Run the wildcard ingestion option to ingest all
-   selected source files, or run the ingestion process for individual
-   datasets.
-4. **Silver transformations:** Run the required Silver transformation
-   runner scripts to standardize, validate, and publish the Silver
-   Parquet datasets.
-5. **Gold transformations:** Run the five Gold transformation runner
-   scripts to produce the analytical Parquet datasets.
-6. **Serving and visualization:** Load selected Gold outputs into
-   PostgreSQL and explore them through Apache Superset.
+1. **Source acquisition:** Validate the local source files or, when
+   configured, authenticate with Dryad and download the required ARMD
+   files.
+2. **Bronze ingestion:** Ingest source CSV files and preserve source
+   snapshots and ingestion metadata.
+3. **Silver transformations:** Standardize and validate the nine Silver
+   datasets, publishing Parquet outputs and quarantine/report artifacts.
+4. **Gold transformations:** Build the five analytical Gold datasets
+   from their required Silver inputs.
+5. **Warehouse and serving:** Load selected Gold outputs into PostgreSQL
+   for querying and visualization in Apache Superset.
 
-Apache Airflow orchestration is planned. Once implemented, it will
-coordinate these dependencies and replace the current manual,
-script-by-script execution with a unified workflow run.
+Individual ingestion and transformation runners remain available for
+development, targeted reruns, and troubleshooting.
 
 ## Technology stack
 
@@ -174,13 +170,13 @@ script-by-script execution with a unified workflow run.
 | Python | Ingestion, pipeline utilities, validation, and execution support |
 | Apache Spark / PySpark | DataFrame transformations and analytical processing |
 | Parquet | Columnar storage for the data layers |
-| Apache Airflow | Planned workflow orchestration and scheduling |
+| Apache Airflow | Workflow orchestration, scheduling, dependencies, and retries |
 | PostgreSQL | Analytical serving and warehouse layer |
 | Apache Superset | Dashboarding and visual exploration |
 | pytest | Automated tests for transformations and validation logic |
 | Ruff | Python linting and formatting |
 | Linux utilities | Initial inspection of CPU, memory, disk, and process usage |
-| Prometheus and Grafana | Planned metrics collection and monitoring dashboards |
+| Prometheus and Grafana | Potential extension for metrics collection and monitoring dashboards |
 
 The initial implementation is designed for local batch processing. Streaming ingestion, distributed Spark clusters, cloud storage, and Kubernetes are outside the initial scope.
 
@@ -231,11 +227,42 @@ cd amr-data-pipeline
 uv sync
 ```
 
-### 2. Download the source datasets
+### 2. Configure environment variables
 
-There is currently no API-based ingestion from the ARMD publication.
-Download the required CSV datasets directly from the
-[Dryad ARMD dataset](https://doi.org/10.5061/dryad.jq2bvq8kp).
+Create a local `.env` file from the example:
+
+```bash
+cp .env.example .env
+```
+
+Review the values before running the pipeline. In particular:
+
+- Set `ARMD_SOURCE=local` to use files already present in `data/source/`.
+- Set `ARMD_SOURCE=dryad` to use the Dryad API integration.
+- For Dryad mode, set `DRYAD_CLIENT_ID` and `DRYAD_CLIENT_SECRET`
+  using credentials issued by Dryad.
+- Keep `.env` out of version control. Do not commit API credentials,
+  database passwords, Airflow secrets, or other sensitive values.
+
+The project uses `DRYAD_VERSION_ID` to identify the Dryad API version.
+The DOI identifies the dataset but is not a substitute for the API
+version identifier.
+
+
+### 3. Prepare or acquire the source datasets
+
+The project supports two source modes:
+
+- `ARMD_SOURCE=local` (default): use CSV files already downloaded from
+  the [Dryad ARMD dataset](https://doi.org/10.5061/dryad.jq2bvq8kp).
+- `ARMD_SOURCE=dryad`: use the Dryad API integration to authenticate,
+  retrieve the selected version's file manifest, and download the
+  required files.
+
+Dryad API credentials are required only for `dryad` mode. Dryad may
+restrict downloads for newly created accounts; successful authentication
+and metadata access do not guarantee that file downloads are currently
+permitted.
 
 Place the downloaded source files in:
 
@@ -253,11 +280,34 @@ data/
     └── implied_susceptibility_rules.csv
 ```
 
-Use the source filenames expected by the ingestion configuration. You
-only need to download datasets used by the transformations you intend to
-run, together with any required reference inputs.
+Use the source filenames expected by the ingestion configuration. The
+full pipeline expects the nine files listed above. If running only a
+subset of transformations, provide their required source files and
+reference inputs.
 
-### 3. Run Bronze ingestion
+For local mode, place the files in `data/source/` as shown above.
+Validate the local source set with:
+
+```bash
+uv run python scripts/ingestion/acquire_source_data.py
+```
+
+For Dryad mode, set `ARMD_SOURCE=dryad` in `.env` and run the same
+command. The runner authenticates, retrieves the configured version's
+manifest, selects the required files, downloads them, and validates
+their sizes and SHA-256 checksums. You can also select individual files
+or force a re-download:
+
+```bash
+uv run python scripts/ingestion/acquire_source_data.py --file microbiology_cultures_cohort.csv
+uv run python scripts/ingestion/acquire_source_data.py --force
+```
+
+A successful local validation or Dryad metadata request is not proof
+that every remote file was downloaded. Confirm that the required files
+exist in `data/source/` before proceeding.
+
+### 4. Run Bronze ingestion
 
 Run the Bronze ingestion script from the repository root after placing
 the downloaded CSV files in the configured source directory
@@ -282,7 +332,7 @@ each one relative to `SOURCE_DIR`. The script continues processing
 other datasets if an individual ingestion fails, then exits with a
 failure summary if any datasets failed.
 
-### 4. Run the Silver transformations
+### 5. Run the Silver transformations
 
 After the required source datasets have been ingested into Bronze, run
 the corresponding Silver transformation runners from the repository
@@ -303,7 +353,7 @@ uv run python scripts/transformations/transform_silver_susceptibility_rules.py
 Run only the transformations whose required Bronze inputs are available.
 Inspect the run reports and output locations after execution.
 
-### 5. Run the Gold transformations
+### 6. Run the Gold transformations
 
 Once the required Silver datasets have been published successfully, run
 the five Gold transformation runners:
@@ -320,20 +370,53 @@ Each Gold runner depends on its corresponding Silver inputs. Review its
 run report and confirm successful publication and validation before
 using the output for analysis.
 
-### 6. Run the tests
+### 7. Run the tests
 
 ```bash
 uv run pytest
 ```
 
-### Future orchestration
+### Run the orchestrated pipeline with Airflow
 
-The steps above describe the current manual execution workflow. Once
-Apache Airflow is implemented, source ingestion, Silver transformations,
-Gold transformations, dependencies, retries, and failure handling will
-be coordinated through an Airflow workflow. The intention is to replace
-the separate manual runner invocations with a straightforward
-orchestrated run.
+The repository includes a Docker Compose-based Airflow environment.
+Before starting it, ensure Docker Engine and the Docker Compose plugin
+are installed and running, and review the Airflow and warehouse values
+in `.env`.
+
+From the repository root:
+
+```bash
+docker compose up --build -d
+docker compose ps
+```
+
+Open the Airflow UI at `http://localhost:8080` (unless
+`AIRFLOW_WEBSERVER_PORT` is configured to another host port). Sign in
+with the administrator credentials configured in `.env`, locate the
+AMR pipeline DAG, and trigger a run. Inspect task states and logs in
+Airflow to diagnose failures.
+
+The Airflow worker must be able to access the project code, source data,
+pipeline data directories, and the configured PostgreSQL endpoint.
+Check the Compose configuration and environment values if a task cannot
+resolve a mounted path or connect to the warehouse.
+
+To stop the Compose environment:
+
+```bash
+docker compose down
+```
+
+To stop it and remove the Compose-managed volumes as well (destructive
+to persisted service data):
+
+```bash
+docker compose down --volumes
+```
+
+Use the individual runner commands above for targeted development and
+troubleshooting. The Airflow DAG is the recommended entry point for a
+complete orchestrated pipeline run.
 
 ## Analytical and scientific considerations
 
@@ -349,7 +432,7 @@ This is a data engineering and exploratory analysis project, not a clinical deci
 - Dataset joins are validated for ambiguous matches and unintended row multiplication.
 - Source-data limitations are documented alongside analytical outputs.
 
-The current implementation does not perform real-time or streaming ingestion, causal inference, clinical decision-making, or API-based retrieval of the ARMD source files.
+The current implementation does not perform real-time or streaming ingestion, causal inference, or clinical decision-making. Dryad API acquisition is supported, but remote download availability depends on Dryad account eligibility.
 
 ## Project structure
 
@@ -366,7 +449,7 @@ amr-data-pipeline/
 │   ├── gold/                   # Analytical Gold Parquet datasets
 │   └── profiling/              # Data profiling outputs and reports
 ├── scripts/
-│   ├── ingestion/              # Bronze ingestion runners
+│   ├── ingestion/              # Source acquisition and Bronze ingestion runners
 │   ├── profiling/              # Source and Silver profiling scripts
 │   └── transformations/        # Silver and Gold transformation runners
 ├── src/
@@ -376,10 +459,10 @@ amr-data-pipeline/
 │       │   └── gold/           # Gold transformation implementations
 │       ├── runners/            # Shared transformation runner utilities
 │       └── ...                 # Shared pipeline utilities
+├── dags/                       # Airflow DAG definitions
 ├── tests/
-│   ├── unit/
-│   │   └── transformations/   # Transformation unit tests
-│   └── ...                     # Other test modules
+│   ├── unit/                    # Unit tests for transformations, runners, and utilities
+│   └── ...                      # Shared fixtures and additional test modules
 ├── docs/                       # Project documentation
 ├── pyproject.toml              # Project metadata and dependencies
 ├── uv.lock                     # Locked dependency versions
@@ -419,6 +502,24 @@ The first implementation prioritizes a working, testable local batch pipeline. T
 - Unvalidated automatic susceptibility inference.
 
 These capabilities may be considered later if project requirements justify them.
+
+## Documentation
+
+The `docs/` directory contains the detailed technical specifications
+that complement this README:
+
+| Document | Description |
+|---|---|
+| `project_design.md` | Project scope, architecture, design decisions, and implementation context |
+| `source_profiling_report.md` | Source-level profiling findings and relationship analysis |
+| `transformation_and_dq_rules.md` | Transformation rules and data-quality expectations |
+| `silver_data_dictionary.md` | Silver dataset schemas, column definitions, and grains |
+| `gold_dataset_and_metrics.md` | Gold dataset grains, schemas, metrics, and analytical limitations |
+| `data_quality_report.md` | Investigated data-quality findings and handling decisions |
+
+The README provides the project overview and execution guide. Refer
+to the relevant specification for detailed transformation contracts
+and metric definitions.
 
 ## Contributing
 
