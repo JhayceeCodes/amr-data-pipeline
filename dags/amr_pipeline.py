@@ -239,13 +239,20 @@ with DAG(
             cwd="/opt/amr",
         )
 
-
         for task_id, (script_name, gold_task_id) in (
-            GOLD_WAREHOUSE_LOADS.items()
+                GOLD_WAREHOUSE_LOADS.items()
         ):
             loading_task = BashOperator(
                 task_id=task_id,
                 bash_command=(
                     "set -euo pipefail\n"
                     "/opt/amr-venv/bin/python "
-                    f"s
+                    f"scripts/loading/{script_name}"
+                ),
+                cwd="/opt/amr",
+            )
+
+            loading_tasks[task_id] = loading_task
+
+            initialize_warehouse >> loading_task
+            gold_tasks[gold_task_id] >> loading_task
