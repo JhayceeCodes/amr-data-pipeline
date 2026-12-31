@@ -498,6 +498,7 @@ The first implementation prioritizes a working, testable local batch pipeline. T
 - Cloud-based data storage.
 - Kubernetes-based deployment.
 - Production-grade high availability.
+- Automated pipeline alerting and notifications.
 - Causal inference or clinical decision-making.
 - Unvalidated automatic susceptibility inference.
 
