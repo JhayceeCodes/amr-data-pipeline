@@ -8,7 +8,7 @@ The report covers the Bronze, Silver, and Gold layers of the AMR data pipeline.
 
 ## 2. Data Quality Findings
 
-### 2.1 DQ-001: Positive cultures with missing susceptibility information
+### 2.1 DQ-019: Positive cultures with missing susceptibility information
 
 **Dataset:** `microbiology_cultures_cohort`  
 **Layer:** Bronze / Silver  
