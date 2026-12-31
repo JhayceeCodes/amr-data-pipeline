@@ -8,6 +8,7 @@ dependencies = [
     "psycopg[binary]>=3.3.10",
     "pyspark>=4.2.0",
     "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
 ]
 
 [build-system]
