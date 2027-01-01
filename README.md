@@ -418,6 +418,9 @@ Use the individual runner commands above for targeted development and
 troubleshooting. The Airflow DAG is the recommended entry point for a
 complete orchestrated pipeline run.
 
+### What a Successful Pipeline Run Looks Like
+![Successful Pipeline Run](images/successful_dag_run.png)
+
 ## Analytical and scientific considerations
 
 This is a data engineering and exploratory analysis project, not a clinical decision-support system.
